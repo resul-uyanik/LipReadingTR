@@ -1,0 +1,5 @@
+evet
+hayır
+merhaba
+su
+tamam
