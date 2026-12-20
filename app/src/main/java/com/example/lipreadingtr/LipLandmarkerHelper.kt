@@ -15,7 +15,9 @@ import kotlin.math.hypot
 data class LipResult(
 
     val points: List<Pair<Float, Float>>,
-    val openness: Float
+    val openness: Float,
+    val imageWidth: Int,
+    val imageHeight: Int
 )
 
 class LipLandmarkerHelper(
@@ -57,12 +59,16 @@ class LipLandmarkerHelper(
                 .setBaseOptions(baseOptions)
                 .setRunningMode(RunningMode.LIVE_STREAM)
                 .setNumFaces(1)
-                .setResultListener { result, _ -> handleResult(result) }
+                .setResultListener { result, input ->
+                    handleResult(result, input.width, input.height)
+                }
                 .setErrorListener { e -> onError(e.message ?: "Bilinmeyen hata") }
                 .build()
 
             faceLandmarker = FaceLandmarker.createFromOptions(context, options)
-        } catch (e: Exception) {
+        } catch (e: UnsatisfiedLinkError) {
+            onError("Bu cihaz MediaPipe'ı desteklemiyor (emülatör olabilir). Gerçek telefonda dene.")
+        } catch (e: Throwable) {
             onError("Model yüklenemedi: ${e.message}")
         }
     }
@@ -94,7 +100,7 @@ class LipLandmarkerHelper(
         }
     }
 
-    private fun handleResult(result: FaceLandmarkerResult) {
+    private fun handleResult(result: FaceLandmarkerResult, imageWidth: Int, imageHeight: Int) {
         if (result.faceLandmarks().isEmpty()) {
             onResult(null)
             return
@@ -118,7 +124,7 @@ class LipLandmarkerHelper(
         )
         val openness = if (width > 0) (height / width).toFloat() else 0f
 
-        onResult(LipResult(points, openness))
+        onResult(LipResult(points, openness, imageWidth, imageHeight))
     }
 
     fun close() {

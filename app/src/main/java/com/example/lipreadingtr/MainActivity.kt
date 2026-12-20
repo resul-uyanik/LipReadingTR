@@ -3,6 +3,10 @@ package com.example.lipreadingtr
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -17,9 +21,19 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        private val WORDS = listOf("evet", "hayır", "tamam", "su", "merhaba")
+        private const val MESSAGE_HOLD_MS = 2500L
+    }
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var cameraExecutor: ExecutorService
+    private lateinit var recorder: DataRecorder
     private var lipHelper: LipLandmarkerHelper? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var countingDown = false
+    private var holdMessageUntil = 0L
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -38,6 +52,12 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         cameraExecutor = Executors.newSingleThreadExecutor()
+        recorder = DataRecorder(this)
+
+        binding.wordSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, WORDS
+        )
+        binding.recordButton.setOnClickListener { startCountdown() }
 
         lipHelper = LipLandmarkerHelper(
             context = this,
@@ -56,6 +76,38 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.checkSelfPermission(
             this, Manifest.permission.CAMERA
         ) == PackageManager.PERMISSION_GRANTED
+
+    private fun selectedWord(): String = binding.wordSpinner.selectedItem as String
+
+    private fun holdMessage(text: String) {
+        binding.statusText.text = text
+        holdMessageUntil = SystemClock.uptimeMillis() + MESSAGE_HOLD_MS
+    }
+
+    private fun isMessageHeld(): Boolean = SystemClock.uptimeMillis() < holdMessageUntil
+
+    private fun startCountdown() {
+        if (countingDown || recorder.isRecording) return
+        countingDown = true
+        holdMessageUntil = 0L
+        binding.recordButton.isEnabled = false
+
+        var remaining = 3
+        val tick = object : Runnable {
+            override fun run() {
+                if (remaining > 0) {
+                    binding.statusText.text = "Hazırlan: $remaining"
+                    remaining--
+                    handler.postDelayed(this, 1000)
+                } else {
+                    countingDown = false
+                    recorder.start(selectedWord())
+                    binding.statusText.text = "Söyle: ${recorder.currentLabel}"
+                }
+            }
+        }
+        handler.post(tick)
+    }
 
     private fun startCamera() {
         val providerFuture = ProcessCameraProvider.getInstance(this)
@@ -96,16 +148,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showResult(result: LipResult?) {
-        binding.statusText.text = if (result == null) {
-            "Yüz bulunamadı"
-        } else {
-            "Dudak noktası: ${result.points.size}\n" +
-                    "Ağız açıklığı: ${"%.2f".format(result.openness)}"
+        binding.overlayView.setResult(result)
+
+        if (result == null) {
+            if (recorder.isRecording) {
+                recorder.cancel()
+                binding.recordButton.isEnabled = true
+                holdMessage("Yüz kayboldu, kayıt iptal. Tekrar dene.")
+            } else if (!countingDown && !isMessageHeld()) {
+                binding.statusText.text = "Yüz bulunamadı"
+            }
+            return
+        }
+
+        if (recorder.isRecording) {
+            val label = recorder.currentLabel
+            val done = recorder.addFrame(result)
+            if (done) {
+                binding.recordButton.isEnabled = true
+                holdMessage("Kaydedildi: $label (toplam ${recorder.sampleCount(label)} örnek)")
+            } else {
+                binding.statusText.text =
+                    "Kaydediliyor: ${recorder.frameCount}/${DataRecorder.FRAMES}"
+            }
+        } else if (!countingDown && !isMessageHeld()) {
+            binding.statusText.text =
+                "Hazır. Ağız açıklığı: ${"%.2f".format(result.openness)}"
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
         lipHelper?.close()
         cameraExecutor.shutdown()
     }
