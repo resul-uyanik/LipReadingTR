@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,13 +27,20 @@ class MainActivity : AppCompatActivity() {
         private const val MESSAGE_HOLD_MS = 2500L
     }
 
+    private enum class Mode { RECORD, PREDICT }
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var recorder: DataRecorder
     private var lipHelper: LipLandmarkerHelper? = null
+    private var classifier: LipClassifier? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private var countingDown = false
+
+    private var predicting = false
+    private val predictFrames = mutableListOf<FloatArray>()
+
     private var holdMessageUntil = 0L
 
     private val permissionLauncher = registerForActivityResult(
@@ -57,7 +65,15 @@ class MainActivity : AppCompatActivity() {
         binding.wordSpinner.adapter = ArrayAdapter(
             this, android.R.layout.simple_spinner_dropdown_item, WORDS
         )
-        binding.recordButton.setOnClickListener { startCountdown() }
+        binding.recordButton.setOnClickListener { startCountdown(Mode.RECORD) }
+        binding.predictButton.setOnClickListener { startCountdown(Mode.PREDICT) }
+
+        try {
+            classifier = LipClassifier(this)
+        } catch (e: Throwable) {
+            binding.predictButton.isEnabled = false
+            binding.statusText.text = "Model yüklenemedi: ${e.message}"
+        }
 
         lipHelper = LipLandmarkerHelper(
             context = this,
@@ -86,11 +102,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun isMessageHeld(): Boolean = SystemClock.uptimeMillis() < holdMessageUntil
 
-    private fun startCountdown() {
-        if (countingDown || recorder.isRecording) return
+    private fun setButtonsEnabled(enabled: Boolean) {
+        binding.recordButton.isEnabled = enabled
+        binding.predictButton.isEnabled = enabled && classifier != null
+    }
+
+    private fun isBusy(): Boolean = countingDown || recorder.isRecording || predicting
+
+    private fun startCountdown(mode: Mode) {
+        if (isBusy()) return
         countingDown = true
         holdMessageUntil = 0L
-        binding.recordButton.isEnabled = false
+        binding.resultText.visibility = View.GONE
+        setButtonsEnabled(false)
 
         var remaining = 3
         val tick = object : Runnable {
@@ -101,8 +125,17 @@ class MainActivity : AppCompatActivity() {
                     handler.postDelayed(this, 1000)
                 } else {
                     countingDown = false
-                    recorder.start(selectedWord())
-                    binding.statusText.text = "Söyle: ${recorder.currentLabel}"
+                    when (mode) {
+                        Mode.RECORD -> {
+                            recorder.start(selectedWord())
+                            binding.statusText.text = "Söyle: ${recorder.currentLabel}"
+                        }
+                        Mode.PREDICT -> {
+                            predictFrames.clear()
+                            predicting = true
+                            binding.statusText.text = "Bir kelime söyle..."
+                        }
+                    }
                 }
             }
         }
@@ -153,8 +186,13 @@ class MainActivity : AppCompatActivity() {
         if (result == null) {
             if (recorder.isRecording) {
                 recorder.cancel()
-                binding.recordButton.isEnabled = true
+                setButtonsEnabled(true)
                 holdMessage("Yüz kayboldu, kayıt iptal. Tekrar dene.")
+            } else if (predicting) {
+                predicting = false
+                predictFrames.clear()
+                setButtonsEnabled(true)
+                holdMessage("Yüz kayboldu, tahmin iptal. Tekrar dene.")
             } else if (!countingDown && !isMessageHeld()) {
                 binding.statusText.text = "Yüz bulunamadı"
             }
@@ -165,11 +203,20 @@ class MainActivity : AppCompatActivity() {
             val label = recorder.currentLabel
             val done = recorder.addFrame(result)
             if (done) {
-                binding.recordButton.isEnabled = true
+                setButtonsEnabled(true)
                 holdMessage("Kaydedildi: $label (toplam ${recorder.sampleCount(label)} örnek)")
             } else {
                 binding.statusText.text =
                     "Kaydediliyor: ${recorder.frameCount}/${DataRecorder.FRAMES}"
+            }
+        } else if (predicting) {
+            predictFrames.add(DataRecorder.normalize(result))
+            if (predictFrames.size >= DataRecorder.FRAMES) {
+                predicting = false
+                finishPrediction()
+            } else {
+                binding.statusText.text =
+                    "Dinleniyor: ${predictFrames.size}/${DataRecorder.FRAMES}"
             }
         } else if (!countingDown && !isMessageHeld()) {
             binding.statusText.text =
@@ -177,10 +224,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun finishPrediction() {
+        val model = classifier
+        val frames = predictFrames.toList()
+        predictFrames.clear()
+        setButtonsEnabled(true)
+
+        if (model == null) {
+            holdMessage("Model yüklü değil")
+            return
+        }
+
+        try {
+            val prediction = model.classify(frames)
+            val top3 = prediction.ranking.take(3).joinToString("\n") { (label, score) ->
+                "$label  %${(score * 100).toInt()}"
+            }
+            binding.resultText.text = top3
+            binding.resultText.visibility = View.VISIBLE
+            holdMessage("Tahmin: ${prediction.label}")
+        } catch (e: Throwable) {
+            holdMessage("Tahmin hatası: ${e.message}")
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
         lipHelper?.close()
+        classifier?.close()
         cameraExecutor.shutdown()
     }
 }

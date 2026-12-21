@@ -5,12 +5,31 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.hypot
 
-
 class DataRecorder(private val context: Context) {
 
     companion object {
         const val FRAMES = 30
         private const val FILE_NAME = "lip_data.csv"
+
+        fun normalize(result: LipResult): FloatArray {
+            val pts = result.points.map { (x, y) ->
+                x * result.imageWidth to y * result.imageHeight
+            }
+            val cx = pts.map { it.first }.average().toFloat()
+            val cy = pts.map { it.second }.average().toFloat()
+
+            val scale = hypot(
+                (pts[0].first - pts[10].first).toDouble(),
+                (pts[0].second - pts[10].second).toDouble()
+            ).toFloat().coerceAtLeast(1f)
+
+            val out = FloatArray(pts.size * 2)
+            pts.forEachIndexed { i, (px, py) ->
+                out[i * 2] = (px - cx) / scale
+                out[i * 2 + 1] = (py - cy) / scale
+            }
+            return out
+        }
     }
 
     private val frames = mutableListOf<FloatArray>()
@@ -43,27 +62,6 @@ class DataRecorder(private val context: Context) {
         isRecording = false
         save()
         return true
-    }
-
-    private fun normalize(result: LipResult): FloatArray {
-        val pts = result.points.map { (x, y) ->
-            x * result.imageWidth to y * result.imageHeight
-        }
-        val cx = pts.map { it.first }.average().toFloat()
-        val cy = pts.map { it.second }.average().toFloat()
-
-        // Dış dudağın sol ve sağ köşeleri (listedeki 0. ve 10. nokta)
-        val scale = hypot(
-            (pts[0].first - pts[10].first).toDouble(),
-            (pts[0].second - pts[10].second).toDouble()
-        ).toFloat().coerceAtLeast(1f)
-
-        val out = FloatArray(pts.size * 2)
-        pts.forEachIndexed { i, (px, py) ->
-            out[i * 2] = (px - cx) / scale
-            out[i * 2 + 1] = (py - cy) / scale
-        }
-        return out
     }
 
     private fun csvFile(): File {
