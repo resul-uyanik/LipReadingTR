@@ -16,6 +16,12 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // MediaPipe tasks-vision ships ARM native libs only; excluding x86_64 lets both real
+        // ARM phones and modern x86_64 Android Emulators (via ARM64 translation) load MediaPipe cleanly.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {

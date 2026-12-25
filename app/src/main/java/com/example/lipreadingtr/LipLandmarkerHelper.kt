@@ -12,12 +12,72 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import kotlin.math.hypot
 
-data class LipResult(
+data class MouthBlendshapes(
+    val jawOpen: Float = 0f,
+    val mouthClose: Float = 0f,
+    val mouthFunnel: Float = 0f,
+    val mouthPucker: Float = 0f,
+    val mouthLeft: Float = 0f,
+    val mouthRight: Float = 0f,
+    val mouthSmileLeft: Float = 0f,
+    val mouthSmileRight: Float = 0f,
+    val mouthFrownLeft: Float = 0f,
+    val mouthFrownRight: Float = 0f,
+    val mouthPressLeft: Float = 0f,
+    val mouthPressRight: Float = 0f,
+    val mouthLowerDownLeft: Float = 0f,
+    val mouthLowerDownRight: Float = 0f,
+    val mouthUpperUpLeft: Float = 0f,
+    val mouthUpperUpRight: Float = 0f,
+    val mouthRollLower: Float = 0f,
+    val mouthRollUpper: Float = 0f
+) {
+    val smileAvg: Float get() = (mouthSmileLeft + mouthSmileRight) * 0.5f
+    val pressAvg: Float get() = (mouthPressLeft + mouthPressRight) * 0.5f
 
+    fun toFloatArray(): FloatArray = floatArrayOf(
+        jawOpen, mouthClose, mouthFunnel, mouthPucker,
+        mouthLeft, mouthRight, mouthSmileLeft, mouthSmileRight,
+        mouthFrownLeft, mouthFrownRight, mouthPressLeft, mouthPressRight,
+        mouthLowerDownLeft, mouthLowerDownRight, mouthUpperUpLeft, mouthUpperUpRight,
+        mouthRollLower, mouthRollUpper
+    )
+
+    companion object {
+        const val DIM = 18
+
+        fun fromMap(map: Map<String, Float>): MouthBlendshapes = MouthBlendshapes(
+            jawOpen = map["jawOpen"] ?: 0f,
+            mouthClose = map["mouthClose"] ?: 0f,
+            mouthFunnel = map["mouthFunnel"] ?: 0f,
+            mouthPucker = map["mouthPucker"] ?: 0f,
+            mouthLeft = map["mouthLeft"] ?: 0f,
+            mouthRight = map["mouthRight"] ?: 0f,
+            mouthSmileLeft = map["mouthSmileLeft"] ?: 0f,
+            mouthSmileRight = map["mouthSmileRight"] ?: 0f,
+            mouthFrownLeft = map["mouthFrownLeft"] ?: 0f,
+            mouthFrownRight = map["mouthFrownRight"] ?: 0f,
+            mouthPressLeft = map["mouthPressLeft"] ?: 0f,
+            mouthPressRight = map["mouthPressRight"] ?: 0f,
+            mouthLowerDownLeft = map["mouthLowerDownLeft"] ?: 0f,
+            mouthLowerDownRight = map["mouthLowerDownRight"] ?: 0f,
+            mouthUpperUpLeft = map["mouthUpperUpLeft"] ?: 0f,
+            mouthUpperUpRight = map["mouthUpperUpRight"] ?: 0f,
+            mouthRollLower = map["mouthRollLower"] ?: 0f,
+            mouthRollUpper = map["mouthRollUpper"] ?: 0f
+        )
+    }
+}
+
+data class LipResult(
     val points: List<Pair<Float, Float>>,
     val openness: Float,
     val imageWidth: Int,
-    val imageHeight: Int
+    val imageHeight: Int,
+    val mouthWidthPx: Float = 0f,
+    val points3d: List<Triple<Float, Float, Float>> = emptyList(),
+    val blendshapes: MouthBlendshapes = MouthBlendshapes(),
+    val timestampMs: Long = 0L
 )
 
 class LipLandmarkerHelper(
@@ -48,6 +108,7 @@ class LipLandmarkerHelper(
     }
 
     private var faceLandmarker: FaceLandmarker? = null
+    private var lastTimestampMs = 0L
 
     init {
         try {
@@ -59,6 +120,10 @@ class LipLandmarkerHelper(
                 .setBaseOptions(baseOptions)
                 .setRunningMode(RunningMode.LIVE_STREAM)
                 .setNumFaces(1)
+                .setOutputFaceBlendshapes(true)
+                .setMinFaceDetectionConfidence(0.5f)
+                .setMinFacePresenceConfidence(0.5f)
+                .setMinTrackingConfidence(0.5f)
                 .setResultListener { result, input ->
                     handleResult(result, input.width, input.height)
                 }
@@ -80,22 +145,33 @@ class LipLandmarkerHelper(
             return
         }
 
+        var rawBitmap: Bitmap? = null
         try {
-            val bitmap = imageProxy.toBitmap()
+            rawBitmap = imageProxy.toBitmap()
             val matrix = Matrix().apply {
                 postRotate(imageProxy.imageInfo.rotationDegrees.toFloat())
                 if (isFrontCamera) {
-                    postScale(-1f, 1f, bitmap.width / 2f, bitmap.height / 2f)
+                    postScale(-1f, 1f, rawBitmap.width / 2f, rawBitmap.height / 2f)
                 }
             }
             val rotated = Bitmap.createBitmap(
-                bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true
+                rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true
             )
+            if (rotated !== rawBitmap) {
+                rawBitmap.recycle()
+                rawBitmap = null
+            }
+
+            val now = SystemClock.uptimeMillis()
+            val ts = if (now <= lastTimestampMs) lastTimestampMs + 1L else now
+            lastTimestampMs = ts
+
             val mpImage = BitmapImageBuilder(rotated).build()
-            landmarker.detectAsync(mpImage, SystemClock.uptimeMillis())
+            landmarker.detectAsync(mpImage, ts)
         } catch (e: Exception) {
             onError("Kare işlenemedi: ${e.message}")
         } finally {
+            rawBitmap?.recycle()
             imageProxy.close()
         }
     }
@@ -108,6 +184,9 @@ class LipLandmarkerHelper(
 
         val landmarks = result.faceLandmarks()[0]
         val points = LIP_INDICES.map { i -> landmarks[i].x() to landmarks[i].y() }
+        val points3d = LIP_INDICES.map { i ->
+            Triple(landmarks[i].x(), landmarks[i].y(), landmarks[i].z())
+        }
 
         val upper = landmarks[UPPER_INNER]
         val lower = landmarks[LOWER_INNER]
@@ -124,7 +203,36 @@ class LipLandmarkerHelper(
         )
         val openness = if (width > 0) (height / width).toFloat() else 0f
 
-        onResult(LipResult(points, openness, imageWidth, imageHeight))
+        val outerLeft = landmarks[OUTER_LIP[0]]
+        val outerRight = landmarks[OUTER_LIP[10]]
+        val mouthWidthPx = hypot(
+            ((outerLeft.x() - outerRight.x()) * imageWidth).toDouble(),
+            ((outerLeft.y() - outerRight.y()) * imageHeight).toDouble()
+        ).toFloat()
+
+        val bsOpt = result.faceBlendshapes()
+        val blendshapes = if (bsOpt.isPresent && bsOpt.get().isNotEmpty()) {
+            val map = HashMap<String, Float>(64)
+            for (cat in bsOpt.get()[0]) {
+                map[cat.categoryName()] = cat.score()
+            }
+            MouthBlendshapes.fromMap(map)
+        } else {
+            MouthBlendshapes()
+        }
+
+        onResult(
+            LipResult(
+                points = points,
+                openness = openness,
+                imageWidth = imageWidth,
+                imageHeight = imageHeight,
+                mouthWidthPx = mouthWidthPx,
+                points3d = points3d,
+                blendshapes = blendshapes,
+                timestampMs = SystemClock.uptimeMillis()
+            )
+        )
     }
 
     fun close() {

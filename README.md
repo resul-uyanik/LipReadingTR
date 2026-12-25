@@ -1,48 +1,46 @@
-# Dudak Okuma (TR)
+# LipReading TR — Çevrimdışı Türkçe Dudak Okuma & Hasta İletişim Uygulaması
 
-Ses kullanmadan, yalnızca dudak hareketinden beş kısa Türkçe kelimeyi (`evet`, `hayır`, `merhaba`, `su`, `tamam`) tahmin eden Android uygulaması.
+Mikrofon ve internet kullanmadan, yalnızca gerçek zamanlı dudak hareketlerinden ve 52 yüz ifadesinden (MediaPipe Face Blendshapes) Türkçe dudak okuyan **%100 çevrimdışı Android uygulaması** ve **duruştan bağımsız saf-hareket SE-TCN** eğitim hattı.
 
-## Nasıl çalışır?
+## Öne Çıkan Özellikler
 
-1. CameraX ön kameradan görüntü alır.
-2. MediaPipe Face Landmarker 40 dudak noktasını bulur.
-3. Noktalar ağız merkezine ve genişliğine göre normalleştirilir.
-4. 3 saniyelik geri sayımdan sonra 30 karelik hareket toplanır.
-5. LiteRT üzerinde çalışan 1D evrişimli ağ kelimeyi tahmin eder.
+### Mobil Uygulama (Android · Kotlin · CameraX · MediaPipe · LiteRT)
+- **Eller Serbest Canlı Mod (`Canlı`):** FPS-bağımsız görsel konuşma algılayıcı (`LipActivityDetector`) ve gülümseme filtresiyle dudak hareketini otomatik yakalar (`<1 ms`), İlk-3 olasılık çubuğuyla gösterir, cümle kurar ve **Türkçe seslendirir (TTS)**.
+- **Cihaz İçi 3-Tekrar Yeni Kelime Öğretme (`Öğret` · `PersonalCalibrator`):** 64 boyutlu kosinüs gömme vektörleriyle herhangi bir Türkçe kelimeyi 3 tekrarla telefonda anında öğretir. Hasta ve sağlık senaryoları için tek dokunuşlu hazır kelime çipleri (`yardım, ağrı, doktor, ilaç, nefes, üşüdüm`) içerir.
+- **Büyük Yazılı Hasta / Erişilebilirlik Modu (`Hasta`):** Tek dokunuşla tahmin yazısını `40sp` yüksek kontrastlı görünüme büyütür, teknik kalabalığı gizler ve sesli okuma + acil SOS komutunu etkinleştirir.
+- **Sessiz Acil Komutlar (`SilentCommandExecutor`):** `yardım` kelimesiyle arka kamera flaşında **SOS Mors sinyali** + sesli acil uyarı; `dur` / `kapat` ile anında durdurma.
+- **Canlı Türkçe Vizemler & 52 Blendshape (`TurkishVisemeEngine`):** Dudak şekillerini anlık olarak Türkçe ses gruplarına (`P/B/M`, `F/V`, `O/Ö/U/Ü`, `A/E`, `I/İ/S`) ayırır.
+- **1×–8× Zoom & Hedef Ağız Kalite Telemetrisi:** Çift parmakla yakınlaştırma, zoom kaydırıcı, yüze dokunarak odaklama ve gerçek zamanlı `Ağız XXpx (İYİ / ORTA / YAKLAŞTIR)` ölçümü.
+- **Veri Toplama (`Topla`):** Telefondan yeni örnek kaydetme (`Seri x5`, `Son Kaydı Sil`, `CSV Paylaş`).
 
-## Veri ve eğitim
+### Yapay Zekâ Modeli (`train.py`)
+- **Duruştan Bağımsız Saf-Hareket Çift-Başlıklı SE-TCN:** Sabit oturuş/kamera açısı koordinatlarını tamamen atarak yalnızca göreceli dudak hareketi, hız ($\Delta x$), ivme ($\Delta^2 x$) ve 15 fonetik geometri dinamiğiyle öğrenir.
+- **Otomatik `sessiz` Sınıfı:** Durgun, nefes alan veya hafifçe aralıklı dudakları konuşma sanmak yerine açıkça `sessiz` olarak eler.
+- **Çift Başlıklı Mimari:** Tek TFLite dosyasında (`1,25 MB`) hem 6 sınıf olasılık çıkışı hem de cihaz içi 3-örnek öğretme için 64 boyutlu kosinüs gömme vektörü üretir.
 
-- 285 örnek: 152 telefon (`data/lip_data.csv`), 133 bilgisayar kamerası (`data/lip_data_laptop.csv`).
-- Veri artırma: döndürme, esneme, gürültü, zaman kaydırma.
+## Benchmark Sonuçları (6 Sınıf: 5 Kelime + `sessiz`)
 
-## Sonuçlar
+| Model | 5-Katlı CV Doğruluğu | 3-Örnek Few-Shot | Boyut | Hız |
+|---|---:|---:|---:|---:|
+| Eski 2-Katmanlı Conv1D | %89,8 (±%2,1) | — | ~260 KB | — |
+| **Saf-Hareket Cosine SE-TCN + `sessiz` (Aktif)** | **%98,54 (±%0,92)** | **%98,64 (±%0,96)** | **1,25 MB** | **0,87 ms** |
 
-5 katlı çapraz doğrulama: **%89,8 (±%2,1)**. Rastgele tahmin %20'dir.
+Kelime bazlı sonuçlar: `sessiz` **%100,0** · `su` **%100,0** · `tamam` **%98,3** · `evet` **%98,2** · `hayır` **%98,2** · `merhaba` **%96,4**.
 
-| Kelime | Doğru / toplam |
-|---|---|
-| su | 55 / 57 |
-| tamam | 54 / 58 |
-| hayır | 52 / 57 |
-| evet | 48 / 57 |
-| merhaba | 47 / 56 |
+![Eğitim ve Duruştan Bağımsız Model Raporu](training_report.png)
 
-## Sınırlılıklar
-
-- Örnekler rastgele bölündüğü için aynı oturumun kayıtları hem eğitimde hem testte yer alır. Gerçek kullanımda doğruluk daha düşük olabilir.
-- Son model henüz telefonda test edilmedi.
-- Dudak tespiti emülatörde çalışmaz, gerçek telefon gerekir.
-
-## Çalıştırma
-
-Android Studio ile aç, Gradle sync sonrası Android 8.0+ bir telefonda çalıştır ve kamera iznini ver.
-
-## Modeli yeniden eğitme
-
-Bilgisayardan veri toplamak için: `py collect_data.py`
+## Hızlı Komutlar
 
 ```bash
-cat data/lip_data.csv data/lip_data_laptop.csv > data/lip_data_tum.csv
-```
+# 1. Android APK derleme ve tüm birim testleri
+.\gradlew.bat assembleDebug testDebugUnitTest
 
-Colab'da: `!python train.py lip_data_tum.csv`. Çıkan `lip_model.tflite` ve `labels.txt` dosyalarını `app/src/main/assets/` içine kopyala.
+# 2. Bilgisayar kamerasıyla aynı TFLite modelini canlı test etme
+py test_live.py
+
+# 3. Bilgisayardan yeni kelime örnekleri toplama
+py collect_data.py
+
+# 4. Saf-hareket + sessiz sınıflı modeli yeniden eğitip Android'e dağıtma
+py train.py --deploy
+```
