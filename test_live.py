@@ -260,30 +260,31 @@ def main():
                     pre_buf = []
                     cooldown_until = now + 0.55
 
-        # Draw sleek dark HUD
+        # Draw sleek dark HUD (compact 2-row word header so 10+ classes never clip at 640px)
         overlay = frame.copy()
-        cv2.rectangle(overlay, (0, 0), (w, 74), (10, 14, 23), -1)
+        cv2.rectangle(overlay, (0, 0), (w, 86), (10, 14, 23), -1)
         if last_ranking and (now - last_time) < 5.0:
-            cv2.rectangle(overlay, (12, 84), (310, 210), (14, 20, 34), -1)
+            cv2.rectangle(overlay, (12, 96), (310, 222), (14, 20, 34), -1)
         cv2.addWeighted(overlay, 0.72, frame, 0.28, 0, frame)
 
         mode_str = "CANLI MOD (VVAD)" if live_mode else "TEKLI MOD"
         status_str = "DINLIYOR..." if (capturing or speaking) else ("Yuz bulunamadi" if points_xy is None else "Hazir - kelime soyle")
-        put_text(frame, f"LipReadingTR | {mode_str} | {status_str}", 12, 26, 0.58, (0, 229, 255))
-        put_text(frame, f"Vizem: {viseme_txt}  |  Kelimeler: {', '.join(ascii_tr(l) for l in predictor.labels)}", 12, 52, 0.46, (200, 215, 235))
+        spoken_labels = [ascii_tr(l) for l in predictor.labels if l.lower() != "sessiz"]
+        put_text(frame, f"LipReadingTR | {mode_str} | {status_str}", 12, 24, 0.54, (0, 229, 255))
+        put_text(frame, f"Vizem: {viseme_txt} | Kelimeler ({len(spoken_labels)}): {', '.join(spoken_labels)}", 12, 48, 0.40, (200, 215, 235))
 
         if capturing:
-            cv2.rectangle(frame, (12, 62), (w - 12, 69), (50, 60, 75), -1)
-            cv2.rectangle(frame, (12, 62), (12 + int((w - 24) * progress), 69), (0, 230, 118), -1)
+            cv2.rectangle(frame, (12, 68), (w - 12, 76), (50, 60, 75), -1)
+            cv2.rectangle(frame, (12, 68), (12 + int((w - 24) * progress), 76), (0, 230, 118), -1)
         elif live_mode:
             bar_col = (0, 230, 118) if speaking else (0, 229, 255)
-            cv2.rectangle(frame, (12, 62), (w - 12, 69), (50, 60, 75), -1)
-            cv2.rectangle(frame, (12, 62), (12 + int((w - 24) * energy_vis), 69), bar_col, -1)
+            cv2.rectangle(frame, (12, 68), (w - 12, 76), (50, 60, 75), -1)
+            cv2.rectangle(frame, (12, 68), (12 + int((w - 24) * energy_vis), 76), bar_col, -1)
 
         if last_ranking and (now - last_time) < 5.0:
             top_lbl, top_p = last_ranking[0]
-            put_text(frame, f"{ascii_tr(top_lbl).upper()}  %{int(top_p*100)}  ({last_ms:.1f}ms)", 22, 114, 0.72, (0, 230, 118))
-            y = 142
+            put_text(frame, f"{ascii_tr(top_lbl).upper()}  %{int(top_p*100)}  ({last_ms:.1f}ms)", 22, 126, 0.72, (0, 230, 118))
+            y = 154
             for lbl, p in last_ranking[:3]:
                 put_text(frame, f"{ascii_tr(lbl):<9} %{int(p*100):>2}", 22, y, 0.48, (235, 240, 245))
                 bw = int(155 * p)

@@ -169,4 +169,54 @@ class LipReadingUnitTest {
         assertEquals(0.7f, bs.smileAvg, 1e-4f)
         assertEquals(0.3f, bs.pressAvg, 1e-4f)
     }
+
+    @Test
+    fun caregiverLog_persistsEntriesAndPriorities() {
+        val tmpFile = File.createTempFile("caregiver_log_test", ".txt")
+        tmpFile.delete()
+        try {
+            val log = CaregiverLog(tmpFile)
+            log.record("su", 95, 1_700_000_000_000L)
+            log.record("ağrı", 91, 1_700_000_060_000L)
+            log.record("yardım", 98, 1_700_000_120_000L)
+
+            assertEquals(3, log.count())
+            val entries = log.getEntries()
+            assertEquals("yardım", entries[0].word)
+            assertEquals(CaregiverLog.Priority.CRITICAL, entries[0].priority)
+            assertEquals("ağrı", entries[1].word)
+            assertEquals(CaregiverLog.Priority.URGENT, entries[1].priority)
+
+            val reloaded = CaregiverLog(tmpFile)
+            assertEquals(3, reloaded.count())
+            assertTrue(reloaded.formatForDisplay().contains("YARDIM"))
+            assertTrue(reloaded.formatForDisplay().contains("AĞRI"))
+
+            reloaded.clear()
+            assertEquals(0, reloaded.count())
+        } finally {
+            tmpFile.delete()
+        }
+    }
+
+    @Test
+    fun personalCalibrator_singleCalibratedBaseWordDoesNotHijackUnrelatedWord() {
+        val tmpFile = File.createTempFile("personal_single_base_test", ".txt")
+        tmpFile.delete()
+        try {
+            val cal = PersonalCalibrator(tmpFile)
+            val yardimVec = FloatArray(PersonalCalibrator.EMBEDDING_DIM) { if (it == 1) 1f else 0f }
+            cal.addExample("yardım", yardimVec)
+
+            // User speaks "su" (orthogonal embedding): "yardım" must NOT get a false boost
+            val suVec = FloatArray(PersonalCalibrator.EMBEDDING_DIM) { if (it == 9) 1f else 0f }
+            val baseRanking = listOf("su" to 0.72f, "evet" to 0.15f, "yardım" to 0.05f, "tamam" to 0.08f)
+            val fused = cal.fusePredictions(baseRanking, suVec)
+            assertEquals("su", fused[0].first)
+            val yardimScore = fused.first { it.first == "yardım" }.second
+            assertTrue("Expected yardım score to remain low (<0.10), was $yardimScore", yardimScore < 0.10f)
+        } finally {
+            tmpFile.delete()
+        }
+    }
 }

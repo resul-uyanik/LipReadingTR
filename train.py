@@ -452,6 +452,13 @@ def train_single_model(x_tr, y_tr_idx, num_classes, feat_dim=FEATURES_V1, epochs
     y_tr_oh = tf.keras.utils.to_categorical(y_tr_idx, num_classes)
     xa, ya = build_augmented_dataset(x_tr, y_tr_oh)
 
+    # Inverse-frequency class weighting so newly added patient words (e.g. 15-20 samples)
+    # receive equal optimization weight alongside larger existing classes (~57 samples).
+    class_counts = np.bincount(y_tr_idx, minlength=num_classes).astype(np.float32)
+    class_weights = np.where(class_counts > 0, len(y_tr_idx) / (num_classes * np.maximum(class_counts, 1.0)), 1.0)
+    class_weights /= np.mean(class_weights)
+    sample_weights = (ya @ class_weights).astype(np.float32)
+
     steps_per_epoch = max(1, int(np.ceil(len(xa) / BATCH)))
     lr_sched = tf.keras.optimizers.schedules.CosineDecay(
         initial_learning_rate=1.8e-3,
@@ -459,7 +466,7 @@ def train_single_model(x_tr, y_tr_idx, num_classes, feat_dim=FEATURES_V1, epochs
         alpha=0.02,
     )
     train_model, dual_model = build_dual_head_model(num_classes, feat_dim=feat_dim, lr=lr_sched, name=name)
-    train_model.fit(xa, ya, epochs=epochs, batch_size=BATCH, verbose=0)
+    train_model.fit(xa, ya, sample_weight=sample_weights, epochs=epochs, batch_size=BATCH, verbose=0)
     return dual_model
 
 

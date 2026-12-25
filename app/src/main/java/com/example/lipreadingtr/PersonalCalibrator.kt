@@ -121,8 +121,13 @@ class PersonalCalibrator(private val storageFile: File) {
         val fused = linkedMapOf<String, Float>()
         for ((lbl, baseP) in baseMap) {
             val personalP = protoProbs[lbl]
-            if (personalP != null) {
-                fused[lbl] = (1f - BASE_FUSION_WEIGHT) * baseP + BASE_FUSION_WEIGHT * personalP
+            val sim = sims[lbl]
+            if (personalP != null && sim != null) {
+                // Gate calibration boost by actual cosine match so calibrating a single base word
+                // never adds a spurious +0.45 boost when the user speaks an unrelated word.
+                val simGate = ((sim - 0.55f) / 0.35f).coerceIn(0f, 1f)
+                val effWeight = BASE_FUSION_WEIGHT * simGate
+                fused[lbl] = (1f - effWeight) * baseP + effWeight * personalP
             } else {
                 fused[lbl] = baseP
             }

@@ -18,6 +18,7 @@ import android.widget.ArrayAdapter
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -37,8 +38,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     companion object {
         private val WORDS = listOf(
-            "evet", "hayır", "tamam", "su", "merhaba", "okul",
-            "dur", "teşekkürler", "yardım", "kapat", "bekle", "günaydın"
+            "evet", "hayır", "tamam", "su", "merhaba",
+            "yardım", "ağrı", "doktor", "ilaç", "nefes", "üşüdüm",
+            "dur", "kapat"
         )
         private const val MESSAGE_HOLD_MS = 2600L
         private const val BURST_COUNT = 5
@@ -53,8 +55,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var recorder: DataRecorder
     private lateinit var calibrator: PersonalCalibrator
     private lateinit var commandExecutor: SilentCommandExecutor
+    private lateinit var caregiverLog: CaregiverLog
     private val activityDetector = LipActivityDetector()
     private val visemeEngine = TurkishVisemeEngine()
+
+    private val emergencyFlashHandler = Handler(Looper.getMainLooper())
+    private var emergencyFlashActive = false
+    private var emergencyFlashBright = false
 
     private var boundCamera: Camera? = null
     private var currentZoomRatio = 1.0f
@@ -106,6 +113,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         recorder = DataRecorder(this)
         calibrator = PersonalCalibrator(this)
         commandExecutor = SilentCommandExecutor(this)
+        caregiverLog = CaregiverLog(this)
         tts = TextToSpeech(this, this)
 
         try {
@@ -146,6 +154,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         refreshWordSpinner()
         updateVocabSummary()
         updateTaughtSummary()
+        updateCaregiverLogBadge()
 
         // 4 Mode tabs
         binding.modeToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
@@ -178,10 +187,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             binding.commandButton.strokeColor = ColorStateList.valueOf(strokeColor)
             binding.commandButton.alpha = if (commandModeEnabled) 1f else 0.55f
             if (!commandModeEnabled) {
-                commandExecutor.stopSosFlash()
-                binding.commandBanner.visibility = View.GONE
+                stopEmergencyAlerts()
             }
-            holdMessage(if (commandModeEnabled) "Sessiz komutlar açık (yardım/kapat/dur)" else "Sessiz komutlar kapalı")
+            holdMessage(if (commandModeEnabled) "Sessiz komutlar açık (yardım/nefes/ağrı/doktor/ilaç)" else "Sessiz komutlar kapalı")
         }
 
         binding.ttsButton.setOnClickListener {
@@ -260,6 +268,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             applyPatientModeUi()
         }
 
+        // Timestamped Caregiver / Nurse Request Log Dialog
+        binding.caregiverLogButton.setOnClickListener {
+            showCaregiverLogDialog()
+        }
+
         // Quick 1-Tap Medical / Need Preset Chips in Teach Tab
         val teachPresets = listOf(
             binding.chipYardim to "yardım",
@@ -278,10 +291,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         binding.stopCommandButton.setOnClickListener {
-            commandExecutor.stopSosFlash()
+            stopEmergencyAlerts()
             tts?.stop()
-            binding.commandBanner.visibility = View.GONE
-            holdMessage("Komut/SOS durduruldu")
+            holdMessage("Alarm ve uyarılar durduruldu")
+        }
+        binding.commandBanner.setOnClickListener {
+            stopEmergencyAlerts()
+            tts?.stop()
+            holdMessage("Alarm ve uyarılar durduruldu")
         }
 
         // Live Mode toggle
@@ -398,8 +415,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun updateVocabSummary() {
-        val base = classifier?.labels ?: emptyList()
-        val custom = calibrator.wordCounts().keys.filter { it !in base }
+        val base = (classifier?.labels ?: emptyList()).filterNot { it.equals("sessiz", ignoreCase = true) }
+        val custom = calibrator.wordCounts().keys.filter { it !in base && !it.equals("sessiz", ignoreCase = true) }
         val all = base + custom.map { "$it★" }
         val text = if (all.isNotEmpty()) {
             "Aktif (${all.size}): ${all.joinToString(" · ")}"
@@ -693,7 +710,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     setActionButtonsEnabled(true)
                     binding.overlayView.setVisualState(LipOverlayView.VisualState.IDLE)
                     setStatusDotColor(R.color.accent_emerald)
-                    holdMessage("V1+V2 kaydedildi: $label ($total)")
+                    holdMessage("Kaydedildi: $label ($total örnek)")
                 }
             } else {
                 binding.statusText.text = "Kayıt %${(progress * 100).toInt()} (${recorder.frameCount} kare)"
@@ -865,17 +882,28 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             if (sentenceWords.size > 16) sentenceWords.removeAt(0)
             updateSentenceBar()
 
-            // Silent Command Execution (yardım -> SOS flashlight, kapat/dur -> stop)
+            caregiverLog.record(prediction.label, topPct)
+            updateCaregiverLogBadge()
+
+            // Silent Command & Patient Emergency Execution
             var spokenText = prediction.label
             if (commandModeEnabled) {
                 val cmd = commandExecutor.execute(prediction.label)
                 if (cmd.handled) {
                     if (cmd.bannerMessage != null) {
                         binding.commandBannerText.text = cmd.bannerMessage
-                        binding.commandBanner.setBackgroundColor(
-                            if (cmd.isEmergency) 0xE6B91C1C.toInt() else 0xE60F766E.toInt()
-                        )
+                        val bannerColor = when (cmd.alertLevel) {
+                            SilentCommandExecutor.AlertLevel.CRITICAL -> 0xE6B91C1C.toInt()
+                            SilentCommandExecutor.AlertLevel.URGENT -> 0xE6D97706.toInt()
+                            else -> 0xE60F766E.toInt()
+                        }
+                        binding.commandBanner.setBackgroundColor(bannerColor)
                         binding.commandBanner.visibility = View.VISIBLE
+                    }
+                    if (cmd.alertLevel == SilentCommandExecutor.AlertLevel.CRITICAL) {
+                        startEmergencyScreenFlash()
+                    } else if (cmd.alertLevel == SilentCommandExecutor.AlertLevel.INFO) {
+                        stopEmergencyScreenFlash()
                     }
                     if (cmd.speakOverride != null) spokenText = cmd.speakOverride
                     if (cmd.shouldStopLive && liveActive) {
@@ -924,17 +952,67 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         pctView.text = "%$pct"
     }
 
+    private fun updateCaregiverLogBadge() {
+        val n = caregiverLog.count()
+        binding.caregiverLogButton.text = if (n > 0) "Günlük ($n)" else "Günlük"
+    }
+
+    private fun showCaregiverLogDialog() {
+        val message = caregiverLog.formatForDisplay()
+        AlertDialog.Builder(this)
+            .setTitle("Refakatçi Talep Günlüğü (${caregiverLog.count()})")
+            .setMessage(message)
+            .setPositiveButton("Kapat", null)
+            .setNeutralButton("Sesli Oku") { _, _ ->
+                speakTurkish(caregiverLog.formatForSpeech())
+            }
+            .setNegativeButton("Temizle") { _, _ ->
+                caregiverLog.clear()
+                updateCaregiverLogBadge()
+                holdMessage("Refakatçi günlüğü temizlendi")
+            }
+            .show()
+    }
+
+    private fun startEmergencyScreenFlash() {
+        if (emergencyFlashActive) return
+        emergencyFlashActive = true
+        emergencyFlashBright = true
+        binding.emergencyFlashOverlay.visibility = View.VISIBLE
+        val flashTick = object : Runnable {
+            override fun run() {
+                if (!emergencyFlashActive) return
+                binding.emergencyFlashOverlay.alpha = if (emergencyFlashBright) 0.9f else 0.15f
+                emergencyFlashBright = !emergencyFlashBright
+                emergencyFlashHandler.postDelayed(this, 450L)
+            }
+        }
+        emergencyFlashHandler.post(flashTick)
+    }
+
+    private fun stopEmergencyScreenFlash() {
+        emergencyFlashActive = false
+        emergencyFlashHandler.removeCallbacksAndMessages(null)
+        binding.emergencyFlashOverlay.visibility = View.GONE
+    }
+
+    private fun stopEmergencyAlerts() {
+        commandExecutor.stopAllAlerts()
+        stopEmergencyScreenFlash()
+        binding.commandBanner.visibility = View.GONE
+    }
+
     override fun onPause() {
         super.onPause()
         stopAllActiveWork()
-        commandExecutor.stopSosFlash()
-        binding.commandBanner.visibility = View.GONE
+        stopEmergencyAlerts()
         tts?.stop()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
+        stopEmergencyScreenFlash()
         commandExecutor.release()
         tts?.stop()
         tts?.shutdown()

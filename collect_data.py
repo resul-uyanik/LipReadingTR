@@ -28,15 +28,23 @@ WORDS = {
     ord("3"): ("tamam", "tamam"),
     ord("4"): ("su", "su"),
     ord("5"): ("merhaba", "merhaba"),
-    ord("6"): ("okul", "okul"),
-    ord("7"): ("dur", "dur"),
-    ord("8"): ("te\u015fekk\u00fcrler", "tesekkurler"),
-    ord("9"): ("yard\u0131m", "yardim"),
-    ord("0"): ("kapat", "kapat"),
-    ord("a"): ("bekle", "bekle"),
-    ord("b"): ("g\u00fcnayd\u0131n", "gunaydin"),
+    ord("6"): ("yard\u0131m", "yardim"),
+    ord("7"): ("a\u011fr\u0131", "agri"),
+    ord("8"): ("doktor", "doktor"),
+    ord("9"): ("ila\u00e7", "ilac"),
+    ord("0"): ("nefes", "nefes"),
+    ord("a"): ("\u00fc\u015f\u00fcd\u00fcm", "usudum"),
+    ord("b"): ("dur", "dur"),
     ord("c"): ("sessiz", "sessiz"),
 }
+
+HASTA_TARGET_WORDS = [
+    ("yard\u0131m", "yardim"),
+    ("a\u011fr\u0131", "agri"),
+    ("doktor", "doktor"),
+    ("ila\u00e7", "ilac"),
+]
+HASTA_TARGET_SAMPLES = 20
 
 OUTER_LIP = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375,
              291, 409, 270, 269, 267, 0, 37, 39, 40, 185]
@@ -212,9 +220,38 @@ def draw_dashboard(frame, counts, current_label, state, msg, progress, burst_lef
              12, h - 12, 0.46, (180, 195, 215))
 
 
+def _open_clean_camera(cam_idx):
+    for api in (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY):
+        cap = cv2.VideoCapture(cam_idx, api)
+        if not cap.isOpened():
+            cap.release()
+            continue
+        ok, frame = False, None
+        for _ in range(5):
+            ok, frame = cap.read()
+        if ok and frame is not None and frame.size > 0:
+            g = frame.astype(np.float32)
+            dx = float(np.abs(g[:, 1:] - g[:, :-1]).mean())
+            if dx <= 35.0:
+                return cap
+        cap.release()
+    sys.exit(
+        "Kamera goruntusu bozuk veya baska bir uygulama tarafindan kullaniliyor.\n"
+        "Android Emulator veya kamerayi kullanan diger uygulamalari kapatip tekrar dene."
+    )
+
+
+def _next_hasta_word(counts):
+    for lbl, shown in HASTA_TARGET_WORDS:
+        if counts[lbl] < HASTA_TARGET_SAMPLES:
+            return lbl, shown
+    return None, None
+
+
 def main():
-    parser = argparse.ArgumentParser(description="LipReadingTR FPS-Bagimsiz V1+V2 + Lip-Crop Veri Toplayici")
+    parser = argparse.ArgumentParser(description="LipReadingTR FPS-Bagimsiz Veri Toplayici")
     parser.add_argument("camera_index", nargs="?", type=int, default=0)
+    parser.add_argument("--hasta", action="store_true", help="Rehberli Hasta Modu (yardim, agri, doktor, ilac - her biri 20 ornek)")
     parser.add_argument("--save-crops", action="store_true", help="48x48 dudak kirpimlarini data/lip_crops/ altina kaydet")
     args = parser.parse_args()
 
@@ -232,14 +269,20 @@ def main():
     )
     landmarker = vision.FaceLandmarker.create_from_options(options)
 
-    cap = cv2.VideoCapture(args.camera_index, cv2.CAP_DSHOW)
-    if not cap.isOpened():
-        cap = cv2.VideoCapture(args.camera_index)
-    if not cap.isOpened():
-        sys.exit("Kamera acilamadi.")
+    cap = _open_clean_camera(args.camera_index)
 
     counts = load_all_counts()
-    label, shown = WORDS[ord("1")]
+    if args.hasta:
+        nxt_l, nxt_s = _next_hasta_word(counts)
+        if nxt_l is not None:
+            label, shown = nxt_l, nxt_s
+            message = f"HASTA REHBERI: '{shown.upper()}' ({counts[label]}/{HASTA_TARGET_SAMPLES}) -> R ile 5'li seri kaydet!"
+        else:
+            label, shown = WORDS[ord("6")]
+            message = "Tum hasta kelimeleri hazir (20+)! 'py train.py' ile egit."
+    else:
+        label, shown = WORDS[ord("1")]
+        message = "Kelime sec (1-9,0,a,b,c) -> BOSLUK (tek) veya R (seri x5)"
     state = IDLE
     countdown_start = 0.0
     countdown_len = COUNTDOWN_SECONDS
@@ -247,11 +290,10 @@ def main():
     timed_v1, timed_v2, timed_crops = [], [], []
     burst_left = 0
     next_burst_at = 0.0
-    message = "Kelime sec (1-9,0,a,b,c) -> BOSLUK (tek) veya R (seri x5)"
     message_until = 0.0
     start = time.time()
 
-    print("Hazir. FPS-bagimsiz 1.40s V1+V2 kayit aktif.")
+    print("Hazir. FPS-bagimsiz 1.40s kayit aktif." + (" [HASTA REHBER MODU]" if args.hasta else ""))
 
     while True:
         ok, frame = cap.read()
@@ -339,14 +381,23 @@ def main():
                     counts[label] += 1
                     state = IDLE
                     total = counts[label]
-                    if burst_left > 0:
+                    saved_shown = shown
+                    if args.hasta and total >= HASTA_TARGET_SAMPLES:
+                        burst_left = 0
+                        nxt_l, nxt_s = _next_hasta_word(counts)
+                        if nxt_l is not None:
+                            label, shown = nxt_l, nxt_s
+                            message = f"HARIKA! Siradaki kelime: {shown.upper()} ({counts[label]}/{HASTA_TARGET_SAMPLES}) -> R'ye bas"
+                        else:
+                            message = "TUM 4 HASTA KELIMESI TAMAM! Q ile cik ve 'py train.py' calistir!"
+                    elif burst_left > 0:
                         burst_left -= 1
                         next_burst_at = now + 0.9
-                        message = f"V1+V2 kaydedildi ({total}) - seri devam..."
+                        message = f"Kaydedildi ({total}) - seri devam..."
                     else:
-                        message = f"V1+V2 kaydedildi: {shown} (toplam {total})"
+                        message = f"Kaydedildi: {saved_shown} (toplam {total})"
                     message_until = now + 2.5
-                    print(f"Kaydedildi (FPS-bagimsiz V1+V2): {shown} (toplam {total})")
+                    print(f"Kaydedildi: {saved_shown} (toplam {total})")
         elif now > message_until:
             message = "Yuz bulunamadi" if points_xy is None else "Hazir. BOSLUK (tek) veya R (seri x5)"
 

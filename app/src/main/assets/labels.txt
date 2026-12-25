@@ -1,6 +1,10 @@
+ağrı
+doktor
 evet
 hayır
+ilaç
 merhaba
 sessiz
 su
 tamam
+yardım
