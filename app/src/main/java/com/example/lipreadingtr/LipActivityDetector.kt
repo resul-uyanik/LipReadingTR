@@ -5,11 +5,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/**
- * Time-based Visual Voice Activity Detector (VVAD) for hands-free continuous lip reading.
- * Uses wall-clock milliseconds (FPS-independent!), lip landmark velocity, AND MediaPipe
- * Blendshapes (jawOpen, mouthPucker, mouthFunnel, mouthPress) while filtering pure smiles.
- */
+
 class LipActivityDetector(
     private val targetFrames: Int = DataRecorder.FRAMES,
     private val preRollMs: Long = 160L,

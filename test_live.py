@@ -15,7 +15,14 @@ Tuslar:
 import math
 import os
 import sys
+import threading
 import time
+from datetime import datetime
+
+try:
+    import winsound
+except ImportError:
+    winsound = None
 
 import cv2
 import mediapipe as mp
@@ -44,6 +51,83 @@ def ascii_tr(text):
     """OpenCV Hershey font does not render Turkish UTF-8 diacritics; convert cleanly for HUD."""
     table = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
     return text.translate(table)
+
+
+class PcAlarmController:
+    """Non-blocking Windows emergency siren + urgent chime matching Android SilentCommandExecutor."""
+
+    def __init__(self):
+        self._stop_evt = threading.Event()
+        self._thread = None
+        self.level = "NONE"   # NONE, URGENT, CRITICAL
+        self.banner = ""
+        self.banner_until = 0.0
+
+    def trigger_word(self, word):
+        w = word.strip().lower()
+        now = time.time()
+        if w in ("yardım", "yardim", "nefes"):
+            self.start_critical(
+                "ACIL YARDIM — ALARM AKTIF! (S: Sustur)" if w != "nefes"
+                else "ACIL NEFES UYARISI — ALARM AKTIF! (S: Sustur)"
+            )
+            return "CRITICAL"
+        if w in ("ağrı", "agri", "doktor", "ilaç", "ilac"):
+            self.stop_siren()
+            self.level = "URGENT"
+            self.banner = f"HASTA TALEBI: {ascii_tr(w).upper()} BILDIRILDI"
+            self.banner_until = now + 6.0
+            self._play_urgent_async()
+            return "URGENT"
+        if w in ("dur", "kapat"):
+            self.stop_all()
+            return "INFO"
+        return "NORMAL"
+
+    def start_critical(self, msg):
+        self.level = "CRITICAL"
+        self.banner = msg
+        self.banner_until = float("inf")
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop_evt.clear()
+        self._thread = threading.Thread(target=self._siren_loop, daemon=True)
+        self._thread.start()
+
+    def _siren_loop(self):
+        while not self._stop_evt.is_set():
+            if winsound is not None:
+                try:
+                    winsound.Beep(1250, 260)
+                    if self._stop_evt.is_set():
+                        break
+                    winsound.Beep(920, 260)
+                except RuntimeError:
+                    pass
+            self._stop_evt.wait(0.45)
+
+    def _play_urgent_async(self):
+        def _chime():
+            if winsound is not None:
+                try:
+                    winsound.Beep(880, 160)
+                    time.sleep(0.08)
+                    winsound.Beep(1100, 180)
+                except RuntimeError:
+                    pass
+        threading.Thread(target=_chime, daemon=True).start()
+
+    def stop_siren(self):
+        self._stop_evt.set()
+
+    def stop_all(self):
+        self._stop_evt.set()
+        self.level = "NONE"
+        self.banner = ""
+        self.banner_until = 0.0
+
+    def is_banner_visible(self, now):
+        return self.level != "NONE" and now < self.banner_until
 
 
 class LiveTFLitePredictor:
@@ -135,9 +219,18 @@ def main():
     last_ranking = None
     last_ms = 0.0
     last_time = 0.0
+    alarm = PcAlarmController()
+    caregiver_log = []  # list of (HH:MM, word, pct, level)
     start = time.time()
 
-    print("Hazir! CANLI MOD ACIK — dogrudan kelime soyle (evet, hayir, merhaba, su, tamam). BOSLUK: manuel 1.4s | L: Canli ac/kapat | Q: Cikis")
+    def handle_confirmed_word(word, prob):
+        lvl = alarm.trigger_word(word)
+        ts = datetime.now().strftime("%H:%M")
+        caregiver_log.insert(0, (ts, word, int(prob * 100), lvl))
+        del caregiver_log[6:]
+
+    print("Hazir! CANLI MOD ACIK — sessizce kelime soyle (yardim/agri/doktor/ilac -> ALARM & GUNLUK).")
+    print("Tuslar: BOSLUK: 1.4s tekli | L: Canli ac/kapat | T: Alarm Test | S: Alarm Sustur | Q: Cikis")
 
     while True:
         ok, frame = cap.read()
@@ -187,6 +280,8 @@ def main():
                     timed_frames = []
                     top_lbl, top_p = last_ranking[0]
                     print(f"[TEKLI] {top_lbl.upper()} (%{top_p*100:.1f} | {last_ms:.2f} ms)")
+                    if top_lbl != "sessiz" and top_p >= 0.45:
+                        handle_confirmed_word(top_lbl, top_p)
 
         # Hands-Free Live Mode (VVAD)
         elif live_mode and points_xy is not None:
@@ -252,6 +347,7 @@ def main():
                     if top_lbl != "sessiz" and top_p >= 0.50 and (top_p - second_p) >= 0.12:
                         last_ranking, last_ms = ranking, ms
                         last_time = now
+                        handle_confirmed_word(top_lbl, top_p)
                         print(f"[CANLI] {top_lbl.upper()} (%{top_p*100:.1f} | {ms:.2f} ms | {len(utt_buf)} kare)")
                     else:
                         print(f"[FILTRELENDI] {top_lbl} (%{top_p*100:.1f} | {len(utt_buf)} kare)")
@@ -260,12 +356,29 @@ def main():
                     pre_buf = []
                     cooldown_until = now + 0.55
 
+        # Flashing red screen border & alert tint during CRITICAL alarm
+        if alarm.level == "CRITICAL":
+            pulse_on = int(now * 2.5) % 2 == 0
+            if pulse_on:
+                red_tint = np.zeros_like(frame)
+                red_tint[:, :] = (30, 30, 210)
+                cv2.addWeighted(red_tint, 0.28, frame, 0.72, 0, frame)
+                cv2.rectangle(frame, (0, 0), (w - 1, h - 1), (40, 40, 255), 10)
+
         # Draw sleek dark HUD (compact 2-row word header so 10+ classes never clip at 640px)
         overlay = frame.copy()
         cv2.rectangle(overlay, (0, 0), (w, 86), (10, 14, 23), -1)
         if last_ranking and (now - last_time) < 5.0:
-            cv2.rectangle(overlay, (12, 96), (310, 222), (14, 20, 34), -1)
-        cv2.addWeighted(overlay, 0.72, frame, 0.28, 0, frame)
+            cv2.rectangle(overlay, (12, 126), (310, 252), (14, 20, 34), -1)
+        if caregiver_log:
+            log_h = 34 + 22 * len(caregiver_log)
+            cv2.rectangle(overlay, (w - 235, 126), (w - 12, 126 + log_h), (14, 20, 34), -1)
+        cv2.addWeighted(overlay, 0.74, frame, 0.26, 0, frame)
+
+        if alarm.is_banner_visible(now):
+            b_col = (28, 28, 200) if alarm.level == "CRITICAL" else (10, 130, 220)
+            cv2.rectangle(frame, (12, 90), (w - 12, 120), b_col, -1)
+            put_text(frame, alarm.banner, 20, 111, 0.50, (255, 255, 255))
 
         mode_str = "CANLI MOD (VVAD)" if live_mode else "TEKLI MOD"
         status_str = "DINLIYOR..." if (capturing or speaking) else ("Yuz bulunamadi" if points_xy is None else "Hazir - kelime soyle")
@@ -283,8 +396,8 @@ def main():
 
         if last_ranking and (now - last_time) < 5.0:
             top_lbl, top_p = last_ranking[0]
-            put_text(frame, f"{ascii_tr(top_lbl).upper()}  %{int(top_p*100)}  ({last_ms:.1f}ms)", 22, 126, 0.72, (0, 230, 118))
-            y = 154
+            put_text(frame, f"{ascii_tr(top_lbl).upper()}  %{int(top_p*100)}  ({last_ms:.1f}ms)", 22, 156, 0.72, (0, 230, 118))
+            y = 184
             for lbl, p in last_ranking[:3]:
                 put_text(frame, f"{ascii_tr(lbl):<9} %{int(p*100):>2}", 22, y, 0.48, (235, 240, 245))
                 bw = int(155 * p)
@@ -292,12 +405,31 @@ def main():
                 cv2.rectangle(frame, (135, y - 10), (135 + bw, y - 2), (0, 229, 255), -1)
                 y += 24
 
-        put_text(frame, "BOSLUK: 1.4s Tahmin | L: Canli Mod Ac/Kapat | Q: Cikis", 12, h - 12, 0.48, (180, 195, 215))
+        if caregiver_log:
+            put_text(frame, "REFAKATCI GUNLUGU", w - 224, 148, 0.44, (0, 229, 255))
+            ly = 172
+            for ts, wd, pct, lvl in caregiver_log:
+                tag = "[!]" if lvl == "CRITICAL" else "[*]" if lvl == "URGENT" else " - "
+                col = (80, 90, 255) if lvl == "CRITICAL" else (60, 190, 255) if lvl == "URGENT" else (215, 225, 235)
+                put_text(frame, f"{tag} {ts} {ascii_tr(wd).upper():<7} %{pct}", w - 224, ly, 0.40, col)
+                ly += 22
+
+        put_text(frame, "BOSLUK: Tahmin | L: Canli | T: Alarm Test | S: Sustur | Q: Cikis", 12, h - 12, 0.44, (180, 195, 215))
         cv2.imshow("LipReadingTR - Canli Webcam Testi", frame)
 
         key = cv2.waitKey(1) & 0xFF
         if key == ord("q"):
             break
+        elif key == ord("s"):
+            alarm.stop_all()
+            print("[ALARM] Susturuldu.")
+        elif key == ord("t"):
+            if alarm.level == "CRITICAL":
+                alarm.stop_all()
+                print("[ALARM TEST] Durduruldu.")
+            else:
+                handle_confirmed_word("yardım", 0.99)
+                print("[ALARM TEST] Acil yardim alarmi baslatildi (susturmak icin S).")
         elif key == ord("l"):
             live_mode = not live_mode
             speaking = False
@@ -308,6 +440,7 @@ def main():
             cap_start = now
             timed_frames = []
 
+    alarm.stop_all()
     cap.release()
     cv2.destroyAllWindows()
     landmarker.close()

@@ -156,13 +156,11 @@ class LipOverlayView @JvmOverloads constructor(
             if (sy > maxY) maxY = sy
         }
 
-        // Outer lip polygon (0..19)
         outerPath.reset()
         outerPath.moveTo(xs[0], ys[0])
         for (i in 1 until 20) outerPath.lineTo(xs[i], ys[i])
         outerPath.close()
 
-        // Inner lip polygon (20..39)
         innerPath.reset()
         innerPath.moveTo(xs[20], ys[20])
         for (i in 21 until 40) innerPath.lineTo(xs[i], ys[i])
@@ -171,30 +169,24 @@ class LipOverlayView @JvmOverloads constructor(
         val red = Color.red(accent)
         val green = Color.green(accent)
         val blue = Color.blue(accent)
-
-        // Subtle mouth fill proportional to openness
         val fillAlpha = (32 + (r.openness * 260f).toInt()).coerceIn(28, 120)
         innerFillPaint.color = Color.argb(fillAlpha, red, green, blue)
         canvas.drawPath(innerPath, innerFillPaint)
 
-        // Neon glow + crisp outer contour
         outerGlowPaint.color = Color.argb(70, red, green, blue)
         outerStrokePaint.color = accent
         canvas.drawPath(outerPath, outerGlowPaint)
         canvas.drawPath(outerPath, outerStrokePaint)
 
-        // Crisp inner contour
         innerStrokePaint.color = Color.argb(215, 255, 255, 255)
         canvas.drawPath(innerPath, innerStrokePaint)
 
-        // Landmark micro-nodes (key anchors slightly brighter)
         for (i in 0 until 40) {
             val isAnchor = i == 0 || i == 10 || i == 5 || i == 15 || i == 25 || i == 35
             dotPaint.color = if (isAnchor) Color.WHITE else Color.argb(210, red, green, blue)
             canvas.drawCircle(xs[i], ys[i], if (isAnchor) 4.5f else 2.6f, dotPaint)
         }
 
-        // Sci-fi corner brackets framing the mouth region
         val padX = max(24f, (maxX - minX) * 0.28f)
         val padY = max(22f, (maxY - minY) * 0.55f)
         val l = minX - padX
@@ -204,20 +196,17 @@ class LipOverlayView @JvmOverloads constructor(
         val len = min(26f, (ri - l) * 0.22f)
 
         bracketPaint.color = Color.argb(170, red, green, blue)
-        // Top-left
+
         canvas.drawLine(l, t + len, l, t, bracketPaint)
         canvas.drawLine(l, t, l + len, t, bracketPaint)
-        // Top-right
         canvas.drawLine(ri - len, t, ri, t, bracketPaint)
         canvas.drawLine(ri, t, ri, t + len, bracketPaint)
-        // Bottom-left
         canvas.drawLine(l, b - len, l, b, bracketPaint)
         canvas.drawLine(l, b, l + len, b, bracketPaint)
-        // Bottom-right
         canvas.drawLine(ri - len, b, ri, b, bracketPaint)
         canvas.drawLine(ri, b, ri, b - len, bracketPaint)
 
-        // Capture progress bar directly below mouth reticle when recording/listening
+
         if (captureProgress > 0f && (visualState == VisualState.RECORDING || visualState == VisualState.LISTENING)) {
             val barY = b + 14f
             outerGlowPaint.strokeWidth = 6f

@@ -13,14 +13,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import java.util.Locale
 
-/**
- * Silent Command & Patient Emergency Assistant:
- * Executes safe, 100% offline real-world actions when Turkish patient/command words
- * are read from lips:
- * - "yardım" / "nefes" -> Critical SOS Morse flashlight + loud repeating alarm tone + strong vibration
- * - "ağrı" / "doktor" / "ilaç" -> Urgent caregiver attention chime + double vibration + amber banner
- * - "kapat" / "dur" -> Immediately silence alarm, vibration, and SOS flashlight
- */
+
 class SilentCommandExecutor(context: Context) {
 
     enum class AlertLevel { NONE, INFO, URGENT, CRITICAL }
@@ -47,7 +40,6 @@ class SilentCommandExecutor(context: Context) {
     private var sosRunning = false
     private var alarmRunning = false
 
-    // SOS Morse timings (ms): dot=160, dash=480, gap=160
     private val sosPattern = longArrayOf(
         160, 160, 160, 160, 160, 360,   // S (...)
         480, 160, 480, 160, 480, 360,   // O (---)
@@ -145,7 +137,15 @@ class SilentCommandExecutor(context: Context) {
         }
     }
 
-    private fun startCriticalEmergency() {
+    fun playCountdownTick() {
+        vibratePattern(longArrayOf(0, 70), repeat = false)
+        try {
+            toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 110)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun startCriticalEmergency() {
         startSosFlash()
         startAlarmLoop()
         vibratePattern(longArrayOf(0, 350, 150, 350, 150, 600), repeat = true)
@@ -228,7 +228,7 @@ class SilentCommandExecutor(context: Context) {
         try {
             cameraManager?.setTorchMode(cameraId, on)
         } catch (_: Exception) {
-            // Camera may be busy if back camera is active; fail silently
+
         }
     }
 

@@ -6,13 +6,7 @@ import java.util.Locale
 import kotlin.math.exp
 import kotlin.math.sqrt
 
-/**
- * On-device Few-Shot Personalization & Custom Word Teaching engine.
- * Stores L2-normalized 64-dim lip embedding prototypes per word on disk (JSON),
- * enabling users to:
- *   1. Calibrate existing base words to their own face/speed in 2-3 repetitions.
- *   2. Teach BRAND-NEW Turkish words live on the phone without retraining on a PC!
- */
+
 class PersonalCalibrator(private val storageFile: File) {
 
     constructor(context: Context) : this(File(context.filesDir, "personal_prototypes.txt"))
@@ -86,10 +80,6 @@ class PersonalCalibrator(private val storageFile: File) {
     @Synchronized
     fun hasPrototypes(): Boolean = prototypes.isNotEmpty()
 
-    /**
-     * Fuses base classifier probabilities with cosine similarity to user-taught prototypes.
-     * Supports BOTH calibrating existing base words AND recognizing brand-new custom words!
-     */
     @Synchronized
     fun fusePredictions(
         baseRanking: List<Pair<String, Float>>,
@@ -105,26 +95,21 @@ class PersonalCalibrator(private val storageFile: File) {
             baseMap[lbl.lowercase(TR_LOCALE)] = p
         }
 
-        // Compute cosine similarity for every user-calibrated word
         val sims = linkedMapOf<String, Float>()
         for ((word, proto) in prototypes) {
             sims[word] = cosineSimilarity(emb, proto)
         }
 
-        // Softmax over calibrated words if multiple exist
         val maxSim = sims.values.maxOrNull() ?: 0f
         val expMap = sims.mapValues { exp(((it.value - maxSim) * TEMPERATURE).toDouble()).toFloat() }
         val expSum = expMap.values.sum().coerceAtLeast(1e-6f)
         val protoProbs = expMap.mapValues { it.value / expSum }
-
-        // Separate custom words (not in base labels) vs calibrated base words
         val fused = linkedMapOf<String, Float>()
         for ((lbl, baseP) in baseMap) {
             val personalP = protoProbs[lbl]
             val sim = sims[lbl]
             if (personalP != null && sim != null) {
-                // Gate calibration boost by actual cosine match so calibrating a single base word
-                // never adds a spurious +0.45 boost when the user speaks an unrelated word.
+
                 val simGate = ((sim - 0.55f) / 0.35f).coerceIn(0f, 1f)
                 val effWeight = BASE_FUSION_WEIGHT * simGate
                 fused[lbl] = (1f - effWeight) * baseP + effWeight * personalP
@@ -133,10 +118,9 @@ class PersonalCalibrator(private val storageFile: File) {
             }
         }
 
-        // Inject brand-new custom words scaled by their cosine match strength
         for ((word, sim) in sims) {
             if (word !in baseMap && sim >= CUSTOM_MIN_COSINE) {
-                // Convert strong cosine match [0.64 .. 0.96] into competitive probability mass
+
                 val strength = ((sim - CUSTOM_MIN_COSINE) / (0.94f - CUSTOM_MIN_COSINE)).coerceIn(0f, 1f)
                 val customScore = (0.25f + 1.35f * strength) * (protoProbs[word] ?: 0.5f)
                 fused[word] = customScore
@@ -173,7 +157,7 @@ class PersonalCalibrator(private val storageFile: File) {
             }
             storageFile.writeText(sb.toString())
         } catch (_: Exception) {
-            // Best-effort local persistence
+
         }
     }
 

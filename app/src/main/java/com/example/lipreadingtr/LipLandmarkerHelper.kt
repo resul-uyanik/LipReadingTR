@@ -30,7 +30,9 @@ data class MouthBlendshapes(
     val mouthUpperUpLeft: Float = 0f,
     val mouthUpperUpRight: Float = 0f,
     val mouthRollLower: Float = 0f,
-    val mouthRollUpper: Float = 0f
+    val mouthRollUpper: Float = 0f,
+    val eyeBlinkLeft: Float = 0f,
+    val eyeBlinkRight: Float = 0f
 ) {
     val smileAvg: Float get() = (mouthSmileLeft + mouthSmileRight) * 0.5f
     val pressAvg: Float get() = (mouthPressLeft + mouthPressRight) * 0.5f
@@ -64,7 +66,9 @@ data class MouthBlendshapes(
             mouthUpperUpLeft = map["mouthUpperUpLeft"] ?: 0f,
             mouthUpperUpRight = map["mouthUpperUpRight"] ?: 0f,
             mouthRollLower = map["mouthRollLower"] ?: 0f,
-            mouthRollUpper = map["mouthRollUpper"] ?: 0f
+            mouthRollUpper = map["mouthRollUpper"] ?: 0f,
+            eyeBlinkLeft = map["eyeBlinkLeft"] ?: 0f,
+            eyeBlinkRight = map["eyeBlinkRight"] ?: 0f
         )
     }
 }

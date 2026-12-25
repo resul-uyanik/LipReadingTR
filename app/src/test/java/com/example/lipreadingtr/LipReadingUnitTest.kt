@@ -219,4 +219,86 @@ class LipReadingUnitTest {
             tmpFile.delete()
         }
     }
+
+    @Test
+    fun emergencyMotion_triggersOnThreeRapidShakes() {
+        val det = EmergencyMotionDetector()
+        assertNull(det.processAccelSample(0f, 9.8f, 0f, 100L))
+        assertNull(det.processAccelSample(26f, 0f, 0f, 300L))
+        assertNull(det.processAccelSample(-26f, 0f, 0f, 600L))
+        val trig = det.processAccelSample(27f, 0f, 0f, 900L)
+        assertEquals(EmergencyMotionDetector.Trigger.SHAKE, trig)
+    }
+
+    @Test
+    fun emergencyMotion_triggersOnFreeFallAndImpact() {
+        val det = EmergencyMotionDetector()
+        assertNull(det.processAccelSample(0.2f, 0.2f, 0.2f, 1000L))
+        val trig = det.processAccelSample(0f, 30f, 0f, 1250L)
+        assertEquals(EmergencyMotionDetector.Trigger.FALL, trig)
+    }
+
+    @Test
+    fun emergencyMotion_triggersOnSustainedTremorAndIgnoresSlowPan() {
+        val det = EmergencyMotionDetector()
+        var t = 100L
+        var panTrigger: EmergencyMotionDetector.Trigger? = null
+        for (i in 0 until 25) {
+            panTrigger = det.processFaceCenter(100f + i * 3f, 200f, 50f, t)
+            t += 60L
+        }
+        assertNull(panTrigger)
+
+        det.reset()
+        t = 1000L
+        var tremorTrigger: EmergencyMotionDetector.Trigger? = null
+        for (i in 0 until 20) {
+            val offset = if (i % 2 == 0) 6f else -6f
+            val res = det.processFaceCenter(200f + offset, 200f, 50f, t)
+            if (res != null) tremorTrigger = res
+            t += 70L
+        }
+        assertEquals(EmergencyMotionDetector.Trigger.TREMOR, tremorTrigger)
+    }
+
+    @Test
+    fun blinkDetector_detectsDoubleYesAndTripleEmergencyAndIgnoresFastBlink() {
+        val det = BlinkCommandDetector()
+        assertNull(det.processBlink(0.85f, 0.85f, 100L))
+        assertNull(det.processBlink(0.10f, 0.10f, 200L))
+        assertNull(det.processBlink(0.10f, 0.10f, 1500L))
+
+        assertNull(det.processBlink(0.80f, 0.80f, 2000L))
+        assertNull(det.processBlink(0.10f, 0.10f, 2350L))
+        assertNull(det.processBlink(0.80f, 0.80f, 2700L))
+        assertNull(det.processBlink(0.10f, 0.10f, 3050L))
+        assertEquals(BlinkCommandDetector.Action.YES, det.processBlink(0.10f, 0.10f, 4200L))
+
+        assertNull(det.processBlink(0.85f, 0.85f, 8000L))
+        assertNull(det.processBlink(0.10f, 0.10f, 8350L))
+        assertNull(det.processBlink(0.85f, 0.85f, 8700L))
+        assertNull(det.processBlink(0.10f, 0.10f, 9050L))
+        assertNull(det.processBlink(0.85f, 0.85f, 9400L))
+        assertEquals(BlinkCommandDetector.Action.EMERGENCY, det.processBlink(0.10f, 0.10f, 9750L))
+    }
+
+    @Test
+    fun caregiverLog_formatsShiftReportAndSeverePainPriority() {
+        val tmpFile = File.createTempFile("caregiver_shift_test", ".txt")
+        tmpFile.delete()
+        try {
+            val log = CaregiverLog(tmpFile)
+            log.record("su", 95, 1_700_000_000_000L)
+            log.record("su", 97, 1_700_000_060_000L)
+            log.record("ağrı (göğüs · şiddetli)", 100, 1_700_000_120_000L)
+
+            assertEquals(CaregiverLog.Priority.CRITICAL, log.getEntries()[0].priority)
+            val report = log.formatShiftReport()
+            assertTrue(report.contains("Toplam Talep: 3"))
+            assertTrue(report.contains("SU: 2x"))
+            assertTrue(report.contains("AĞRI: 1x"))
+        } finally {
+            tmpFile.delete()
+        }
+    }
 }

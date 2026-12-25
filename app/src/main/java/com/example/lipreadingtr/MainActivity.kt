@@ -1,21 +1,33 @@
 package com.example.lipreadingtr
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
+import android.text.InputType
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.WindowManager
 import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -29,12 +41,14 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.example.lipreadingtr.databinding.ActivityMainBinding
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener, SensorEventListener {
 
     companion object {
         private val WORDS = listOf(
@@ -56,13 +70,20 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var calibrator: PersonalCalibrator
     private lateinit var commandExecutor: SilentCommandExecutor
     private lateinit var caregiverLog: CaregiverLog
+    private lateinit var emergencyContactStore: EmergencyContactStore
     private val activityDetector = LipActivityDetector()
     private val visemeEngine = TurkishVisemeEngine()
-
+    private val emergencyMotionDetector = EmergencyMotionDetector()
+    private val blinkDetector = BlinkCommandDetector()
     private val emergencyFlashHandler = Handler(Looper.getMainLooper())
+    private val emergencyCountdownHandler = Handler(Looper.getMainLooper())
+    private var sensorManager: SensorManager? = null
+    private var accelerometer: Sensor? = null
     private var emergencyFlashActive = false
     private var emergencyFlashBright = false
-
+    private var emergencyCountdownActive = false
+    private var nightLightEnabled = false
+    private var painDialogShowing = false
     private var boundCamera: Camera? = null
     private var currentZoomRatio = 1.0f
     private var lipHelper: LipLandmarkerHelper? = null
@@ -72,23 +93,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var ttsEnabled = true
     private var commandModeEnabled = true
     private var patientModeEnabled = false
-
     private val handler = Handler(Looper.getMainLooper())
     private var currentTab = TabMode.LIVE
     private var isFrontCamera = true
     private var liveActive = false
-
     private var countingDown = false
     private var capturingPredict = false
     private var capturingTeach = false
     private var captureStartMs = 0L
     private val timedCaptureFrames = mutableListOf<Pair<Long, FloatArray>>()
-
     private val inferenceRunning = AtomicBoolean(false)
     private var burstRemaining = 0
     private var teachRemaining = 0
     private var teachTargetWord = ""
-
     private val sentenceWords = mutableListOf<String>()
     private var holdMessageUntil = 0L
 
@@ -114,6 +131,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         calibrator = PersonalCalibrator(this)
         commandExecutor = SilentCommandExecutor(this)
         caregiverLog = CaregiverLog(this)
+        emergencyContactStore = EmergencyContactStore(this)
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         tts = TextToSpeech(this, this)
 
         try {
@@ -189,7 +209,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             if (!commandModeEnabled) {
                 stopEmergencyAlerts()
             }
-            holdMessage(if (commandModeEnabled) "Sessiz komutlar açık (yardım/nefes/ağrı/doktor/ilaç)" else "Sessiz komutlar kapalı")
+            holdMessage(if (commandModeEnabled) "Sessiz komutlar açık (uzun bas: Acil Alarm Testi)" else "Sessiz komutlar kapalı")
+        }
+        binding.commandButton.setOnLongClickListener {
+            commandModeEnabled = true
+            binding.commandButton.alpha = 1f
+            val cmd = commandExecutor.execute("yardım")
+            caregiverLog.record("yardım", 100)
+            updateCaregiverLogBadge()
+            binding.commandBannerText.text = cmd.bannerMessage ?: "ACİL YARDIM TESTİ AKTİF"
+            binding.commandBanner.setBackgroundColor(0xE6B91C1C.toInt())
+            binding.commandBanner.visibility = View.VISIBLE
+            updateEmergencyCallButtonVisibility(true)
+            startEmergencyScreenFlash()
+            if (ttsEnabled && cmd.speakOverride != null) speakTurkish(cmd.speakOverride)
+            holdMessage("Acil alarm testi başlatıldı — susturmak için kırmızı banda dokun")
+            true
         }
 
         binding.ttsButton.setOnClickListener {
@@ -211,10 +246,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             binding.zoomValueText.text = "1.0x"
             activityDetector.reset()
             visemeEngine.reset()
+            blinkDetector.reset()
             startCamera()
         }
 
-        // Optical/Digital Zoom Slider for Remote Observation
+        binding.nightLightButton.setOnClickListener {
+            toggleNightLight()
+        }
+
+        binding.callEmergencyButton.setOnClickListener {
+            dialEmergencyContact()
+        }
+        binding.callEmergencyButton.setOnLongClickListener {
+            sendEmergencySms()
+            true
+        }
+
         binding.zoomSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser) return
@@ -231,7 +278,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        // Pinch-to-Zoom & Tap-to-Focus directly on target face in PreviewView
         val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 val cam = boundCamera ?: return false
@@ -262,18 +308,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             true
         }
 
-        // High-Contrast Giant Text Patient / Accessibility Mode Toggle
         binding.patientModeButton.setOnClickListener {
             patientModeEnabled = !patientModeEnabled
             applyPatientModeUi()
         }
 
-        // Timestamped Caregiver / Nurse Request Log Dialog
         binding.caregiverLogButton.setOnClickListener {
             showCaregiverLogDialog()
         }
 
-        // Quick 1-Tap Medical / Need Preset Chips in Teach Tab
         val teachPresets = listOf(
             binding.chipYardim to "yardım",
             binding.chipAgri to "ağrı",
@@ -301,7 +344,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             holdMessage("Alarm ve uyarılar durduruldu")
         }
 
-        // Live Mode toggle
         binding.liveToggleButton.setOnClickListener {
             if (classifier == null) {
                 Toast.makeText(this, "Model yüklü değil", Toast.LENGTH_SHORT).show()
@@ -320,11 +362,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
-        // Single word buttons
         binding.quickPredictButton.setOnClickListener { startCountdown(CaptureMode.PREDICT, 1) }
         binding.predictButton.setOnClickListener { startCountdown(CaptureMode.PREDICT, 3) }
-
-        // On-device Few-Shot Word Teaching
         binding.teachWordButton.setOnClickListener {
             val model = classifier
             if (model == null || !model.supportsEmbedding) {
@@ -348,7 +387,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             holdMessage("Kişisel kelimeler sıfırlandı")
         }
 
-        // Data collection buttons
         binding.recordButton.setOnClickListener {
             burstRemaining = 0
             startCountdown(CaptureMode.RECORD, 3)
@@ -367,8 +405,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
         binding.exportButton.setOnClickListener { shareCsvFile() }
-
-        // Sentence builder actions
         binding.speakSentenceButton.setOnClickListener {
             if (sentenceWords.isNotEmpty()) speakTurkish(sentenceWords.joinToString(" "))
         }
@@ -648,6 +684,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.overlayView.setResult(result)
 
         if (result == null) {
+            emergencyMotionDetector.resetFaceTracking()
+            blinkDetector.reset()
             if (recorder.isRecording || capturingPredict || capturingTeach) {
                 recorder.cancel()
                 capturingPredict = false
@@ -672,13 +710,41 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        // Update Live Turkish Viseme, Blendshape & Target Mouth Pixel Telemetry
         val visSnap = visemeEngine.analyze(result.openness, result.blendshapes)
         binding.visemeBadge.text = "VİZEM: ${visSnap.current.code}"
         binding.visemeTrailText.text = visSnap.recentTrail
         binding.blendshapeText.text = "Çene %${visSnap.jawPct} · Büz %${visSnap.puckerPct} · Bas %${visSnap.pressPct}"
 
         val px = result.mouthWidthPx.toInt()
+        if (commandModeEnabled && !emergencyCountdownActive && !emergencyFlashActive && result.points.isNotEmpty()) {
+            var sumX = 0f
+            var sumY = 0f
+            for ((nx, ny) in result.points) {
+                sumX += nx * result.imageWidth
+                sumY += ny * result.imageHeight
+            }
+            val cx = sumX / result.points.size
+            val cy = sumY / result.points.size
+            val tremorTrigger = emergencyMotionDetector.processFaceCenter(
+                cx,
+                cy,
+                result.mouthWidthPx,
+                result.timestampMs
+            )
+            if (tremorTrigger != null) {
+                startEmergencyCountdown(tremorTrigger)
+            }
+        }
+        if ((patientModeEnabled || (liveActive && commandModeEnabled)) && !isBusy() && !emergencyCountdownActive) {
+            val blinkAction = blinkDetector.processBlink(
+                result.blendshapes.eyeBlinkLeft,
+                result.blendshapes.eyeBlinkRight,
+                result.timestampMs
+            )
+            if (blinkAction != null) {
+                handleBlinkAction(blinkAction)
+            }
+        }
         val (qLabel, qColor) = when {
             px >= 42 -> "Ağız ${px}px · İYİ" to R.color.accent_emerald
             px >= 24 -> "Ağız ${px}px · ORTA" to R.color.accent_amber
@@ -687,7 +753,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.mouthQualityText.text = qLabel
         binding.mouthQualityText.setTextColor(ContextCompat.getColor(this, qColor))
 
-        // 1. FPS-independent V1+V2 Dataset Recording
         if (recorder.isRecording) {
             val label = recorder.currentLabel
             val done = recorder.addFrame(result)
@@ -718,7 +783,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        // 2. FPS-independent Single-Shot Prediction OR On-Device Word Teaching
         if (capturingPredict || capturingTeach) {
             val ts = result.timestampMs
             if (captureStartMs == 0L) captureStartMs = ts
@@ -749,7 +813,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        // 3. Hands-free Live Mode (Time-based Blendshape-aware VVAD + Smile Filter)
         if (liveActive && currentTab == TabMode.LIVE) {
             val norm = DataRecorder.normalize(result)
             val update = activityDetector.processFrame(
@@ -784,7 +847,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
 
-        // 4. Idle face tracking
         if (!countingDown && !isMessageHeld()) {
             setStatusDotColor(R.color.accent_cyan)
             binding.overlayView.setVisualState(LipOverlayView.VisualState.IDLE)
@@ -885,7 +947,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             caregiverLog.record(prediction.label, topPct)
             updateCaregiverLogBadge()
 
-            // Silent Command & Patient Emergency Execution
             var spokenText = prediction.label
             if (commandModeEnabled) {
                 val cmd = commandExecutor.execute(prediction.label)
@@ -899,6 +960,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         }
                         binding.commandBanner.setBackgroundColor(bannerColor)
                         binding.commandBanner.visibility = View.VISIBLE
+                        updateEmergencyCallButtonVisibility(cmd.alertLevel == SilentCommandExecutor.AlertLevel.CRITICAL)
                     }
                     if (cmd.alertLevel == SilentCommandExecutor.AlertLevel.CRITICAL) {
                         startEmergencyScreenFlash()
@@ -914,6 +976,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
 
             if (ttsEnabled) speakTurkish(spokenText)
+
+            val normLabel = prediction.label.trim().lowercase(Locale.forLanguageTag("tr-TR"))
+            if ((normLabel == "ağrı" || normLabel == "agri") && !painDialogShowing) {
+                showPainDetailDialog()
+            }
         } else {
             binding.predictedWordText.text = "${prediction.label}?"
             binding.predictedWordText.setTextColor(ContextCompat.getColor(this, R.color.accent_amber))
@@ -958,20 +1025,221 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun showCaregiverLogDialog() {
-        val message = caregiverLog.formatForDisplay()
+        val contact = emergencyContactStore.get()
+        val contactLine = if (contact != null) {
+            "Acil Kişi: ${contact.name} (${contact.phone})"
+        } else {
+            "Acil Kişi: Kayıtlı değil"
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(42, 24, 42, 12)
+        }
+        val contactView = TextView(this).apply {
+            text = contactLine
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_cyan))
+            setPadding(0, 0, 0, 16)
+        }
+        val logText = TextView(this).apply {
+            text = caregiverLog.formatShiftReport()
+            textSize = 14f
+        }
+        val scroll = ScrollView(this).apply {
+            addView(logText)
+        }
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 16, 0, 0)
+        }
+        val speakBtn = com.google.android.material.button.MaterialButton(this).apply {
+            text = "Sesli Oku"
+            textSize = 12f
+            setOnClickListener { speakTurkish(caregiverLog.formatForSpeech()) }
+        }
+        val contactBtn = com.google.android.material.button.MaterialButton(this).apply {
+            text = "Acil Kişi"
+            textSize = 12f
+            setOnClickListener { showEmergencyContactDialog() }
+        }
+        actionRow.addView(speakBtn)
+        actionRow.addView(contactBtn)
+        container.addView(contactView)
+        container.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 520))
+        container.addView(actionRow)
+
         AlertDialog.Builder(this)
             .setTitle("Refakatçi Talep Günlüğü (${caregiverLog.count()})")
-            .setMessage(message)
-            .setPositiveButton("Kapat", null)
-            .setNeutralButton("Sesli Oku") { _, _ ->
-                speakTurkish(caregiverLog.formatForSpeech())
-            }
+            .setView(container)
+            .setPositiveButton("Raporu Paylaş") { _, _ -> shareShiftReport() }
+            .setNeutralButton("Kapat", null)
             .setNegativeButton("Temizle") { _, _ ->
                 caregiverLog.clear()
                 updateCaregiverLogBadge()
                 holdMessage("Refakatçi günlüğü temizlendi")
             }
             .show()
+    }
+
+    private fun shareShiftReport() {
+        val report = caregiverLog.formatShiftReport()
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "LipReading TR Refakatçi Vardiya Raporu")
+            putExtra(Intent.EXTRA_TEXT, report)
+        }
+        startActivity(Intent.createChooser(intent, "Vardiya Raporunu Paylaş"))
+    }
+
+    private fun showEmergencyContactDialog() {
+        val existing = emergencyContactStore.get()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 12)
+        }
+        val nameInput = EditText(this).apply {
+            hint = "Refakatçi Adı (örn: Ayşe)"
+            setText(existing?.name.orEmpty())
+        }
+        val phoneInput = EditText(this).apply {
+            hint = "Telefon Numarası (örn: 05XX...)"
+            inputType = InputType.TYPE_CLASS_PHONE
+            setText(existing?.phone.orEmpty())
+        }
+        box.addView(nameInput)
+        box.addView(phoneInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("Acil Refakatçi Numarası")
+            .setMessage("Acil alarmda tek dokunuşla arama, uzun basışla hazır SMS açılır.")
+            .setView(box)
+            .setPositiveButton("Kaydet") { _, _ ->
+                val p = phoneInput.text.toString().trim()
+                if (p.isNotEmpty()) {
+                    emergencyContactStore.save(nameInput.text.toString(), p)
+                    holdMessage("Acil kişi kaydedildi: $p")
+                }
+            }
+            .setNegativeButton("Sil") { _, _ ->
+                emergencyContactStore.clear()
+                updateEmergencyCallButtonVisibility(false)
+                holdMessage("Acil kişi silindi")
+            }
+            .setNeutralButton("İptal", null)
+            .show()
+    }
+
+    private fun updateEmergencyCallButtonVisibility(showForEmergency: Boolean) {
+        val hasContact = emergencyContactStore.get() != null
+        binding.callEmergencyButton.visibility = if (showForEmergency && hasContact) View.VISIBLE else View.GONE
+    }
+
+    private fun dialEmergencyContact() {
+        val contact = emergencyContactStore.get() ?: return
+        try {
+            startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${contact.phone}")))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Arama açılamadı: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun sendEmergencySms() {
+        val contact = emergencyContactStore.get() ?: return
+        val timeStr = SimpleDateFormat("HH:mm", Locale.forLanguageTag("tr-TR")).format(Date())
+        try {
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${contact.phone}")).apply {
+                putExtra("sms_body", "ACİL: Hasta yardım istedi ($timeStr) — LipReading TR")
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "SMS açılamadı: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun toggleNightLight() {
+        nightLightEnabled = !nightLightEnabled
+        binding.nightLightOverlay.visibility = if (nightLightEnabled) View.VISIBLE else View.GONE
+        val stroke = ContextCompat.getColor(
+            this,
+            if (nightLightEnabled) R.color.accent_amber else R.color.surface_card_stroke
+        )
+        binding.nightLightButton.strokeColor = ColorStateList.valueOf(stroke)
+        binding.nightLightButton.text = if (nightLightEnabled) "Işık ✓" else "Işık"
+        val lp = window.attributes
+        lp.screenBrightness = if (nightLightEnabled) 0.95f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = lp
+        holdMessage(if (nightLightEnabled) "Gece dolgu ışığı açık" else "Gece dolgu ışığı kapalı")
+    }
+
+    private fun showPainDetailDialog() {
+        painDialogShowing = true
+        val regions = arrayOf("Baş", "Göğüs", "Karın", "Sırt", "Bacak")
+        val severities = arrayOf("Hafif", "Orta", "Şiddetli")
+        var selectedRegion = regions[0]
+
+        AlertDialog.Builder(this)
+            .setTitle("Ağrı Nerede?")
+            .setItems(regions) { _, which ->
+                selectedRegion = regions[which]
+                AlertDialog.Builder(this)
+                    .setTitle("$selectedRegion Ağrısı — Şiddeti?")
+                    .setItems(severities) { _, sIdx ->
+                        painDialogShowing = false
+                        val sev = severities[sIdx]
+                        val detail = "ağrı (${selectedRegion.lowercase(Locale.forLanguageTag("tr-TR"))} · ${sev.lowercase(Locale.forLanguageTag("tr-TR"))})"
+                        caregiverLog.record(detail, 100)
+                        updateCaregiverLogBadge()
+                        val spoken = "$selectedRegion bölgemde $sev ağrı var"
+                        if (ttsEnabled) speakTurkish(spoken)
+                        holdMessage(spoken)
+                        if (sev == "Şiddetli") {
+                            commandExecutor.startCriticalEmergency()
+                            binding.commandBannerText.text = "ŞİDDETLİ $selectedRegion AĞRISI — ACİL UYARI"
+                            binding.commandBanner.setBackgroundColor(0xE6B91C1C.toInt())
+                            binding.commandBanner.visibility = View.VISIBLE
+                            updateEmergencyCallButtonVisibility(true)
+                            startEmergencyScreenFlash()
+                        }
+                    }
+                    .setOnCancelListener { painDialogShowing = false }
+                    .setNegativeButton("Kapat") { _, _ -> painDialogShowing = false }
+                    .show()
+            }
+            .setOnCancelListener { painDialogShowing = false }
+            .setNegativeButton("Kapat") { _, _ -> painDialogShowing = false }
+            .show()
+    }
+
+    private fun handleBlinkAction(action: BlinkCommandDetector.Action) {
+        performConfirmHaptic()
+        binding.predictionCard.visibility = View.VISIBLE
+        if (action == BlinkCommandDetector.Action.YES) {
+            binding.predictedWordText.text = "EVET (GÖZ)"
+            binding.predictedWordText.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+            binding.confidenceBadge.text = "2x Göz"
+            sentenceWords.add("evet")
+            if (sentenceWords.size > 16) sentenceWords.removeAt(0)
+            updateSentenceBar()
+            caregiverLog.record("evet (göz)", 100)
+            updateCaregiverLogBadge()
+            holdMessage("Göz kırpma algılandı: EVET")
+            if (ttsEnabled) speakTurkish("evet")
+        } else {
+            binding.predictedWordText.text = "YARDIM (GÖZ)"
+            binding.predictedWordText.setTextColor(ContextCompat.getColor(this, R.color.accent_coral))
+            binding.confidenceBadge.text = "3x Göz"
+            caregiverLog.record("yardım", 100)
+            updateCaregiverLogBadge()
+            val cmd = commandExecutor.execute("yardım")
+            binding.commandBannerText.text = cmd.bannerMessage ?: "ACİL YARDIM (GÖZ KIRPMA)"
+            binding.commandBanner.setBackgroundColor(0xE6B91C1C.toInt())
+            binding.commandBanner.visibility = View.VISIBLE
+            updateEmergencyCallButtonVisibility(true)
+            startEmergencyScreenFlash()
+            holdMessage("3x uzun göz kırpma: ACİL YARDIM!")
+            if (ttsEnabled) speakTurkish("Acil yardım gerekiyor!")
+        }
     }
 
     private fun startEmergencyScreenFlash() {
@@ -996,14 +1264,88 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.emergencyFlashOverlay.visibility = View.GONE
     }
 
+    private fun startEmergencyCountdown(trigger: EmergencyMotionDetector.Trigger) {
+        if (emergencyCountdownActive || emergencyFlashActive) return
+        emergencyCountdownActive = true
+        var remaining = 5
+        binding.stopCommandButton.text = "İptal"
+        binding.commandBanner.setBackgroundColor(0xE6D97706.toInt())
+        binding.commandBanner.visibility = View.VISIBLE
+
+        val tick = object : Runnable {
+            override fun run() {
+                if (!emergencyCountdownActive) return
+                if (remaining > 0) {
+                    binding.commandBannerText.text =
+                        "${trigger.countdownTitle} — Alarm $remaining sn içinde başlıyor"
+                    commandExecutor.playCountdownTick()
+                    remaining--
+                    emergencyCountdownHandler.postDelayed(this, 1000L)
+                } else {
+                    emergencyCountdownActive = false
+                    binding.stopCommandButton.text = "Durdur"
+                    binding.commandBanner.setBackgroundColor(0xE6B91C1C.toInt())
+                    binding.commandBannerText.text =
+                        "${trigger.countdownTitle} — Alarm, Titreşim & SOS Aktif"
+                    commandExecutor.startCriticalEmergency()
+                    updateEmergencyCallButtonVisibility(true)
+                    startEmergencyScreenFlash()
+                    caregiverLog.record(trigger.logWord, 100)
+                    updateCaregiverLogBadge()
+                    if (ttsEnabled) speakTurkish(trigger.spokenAlert)
+                }
+            }
+        }
+        emergencyCountdownHandler.post(tick)
+    }
+
+    private fun cancelEmergencyCountdown() {
+        emergencyCountdownActive = false
+        emergencyCountdownHandler.removeCallbacksAndMessages(null)
+        binding.stopCommandButton.text = "Durdur"
+    }
+
     private fun stopEmergencyAlerts() {
+        cancelEmergencyCountdown()
         commandExecutor.stopAllAlerts()
         stopEmergencyScreenFlash()
+        emergencyMotionDetector.reset()
+        updateEmergencyCallButtonVisibility(false)
         binding.commandBanner.visibility = View.GONE
+    }
+
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
+        if (!commandModeEnabled || emergencyCountdownActive || emergencyFlashActive) return
+        val trigger = emergencyMotionDetector.processAccelSample(
+            event.values[0],
+            event.values[1],
+            event.values[2],
+            SystemClock.uptimeMillis()
+        )
+        if (trigger != null) {
+            runOnUiThread { startEmergencyCountdown(trigger) }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+    }
+
+    override fun onResume() {
+        super.onResume()
+        accelerometer?.let {
+            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+        }
     }
 
     override fun onPause() {
         super.onPause()
+        sensorManager?.unregisterListener(this)
+        if (nightLightEnabled) {
+            val lp = window.attributes
+            lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            window.attributes = lp
+        }
         stopAllActiveWork()
         stopEmergencyAlerts()
         tts?.stop()
@@ -1012,6 +1354,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacksAndMessages(null)
+        cancelEmergencyCountdown()
         stopEmergencyScreenFlash()
         commandExecutor.release()
         tts?.stop()

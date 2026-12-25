@@ -1,9 +1,6 @@
 package com.example.lipreadingtr
 
-/**
- * Real-time Turkish Viseme (visual phoneme) analyzer powered by MediaPipe Face Blendshapes
- * and lip aperture geometry. Also detects pure smiles to prevent false live triggers.
- */
+
 class TurkishVisemeEngine {
 
     enum class Viseme(val code: String, val label: String) {

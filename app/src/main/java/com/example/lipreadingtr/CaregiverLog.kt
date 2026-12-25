@@ -22,14 +22,17 @@ class CaregiverLog(private val logFile: File) {
         private const val FILE_NAME = "caregiver_log.txt"
         private const val MAX_ENTRIES = 60
 
-        private val CRITICAL_WORDS = setOf("yardım", "yardim", "nefes")
+        private val CRITICAL_WORDS = setOf(
+            "yardım", "yardim", "nefes",
+            "acil sarsıntı", "acil düşme", "ani titreme"
+        )
         private val URGENT_WORDS = setOf("ağrı", "agri", "doktor", "ilaç", "ilac", "su")
 
         fun priorityFor(word: String): Priority {
             val w = word.trim().lowercase(Locale.forLanguageTag("tr-TR"))
             return when {
-                w in CRITICAL_WORDS -> Priority.CRITICAL
-                w in URGENT_WORDS -> Priority.URGENT
+                w in CRITICAL_WORDS || w.contains("şiddetli") -> Priority.CRITICAL
+                w in URGENT_WORDS || w.startsWith("ağrı") -> Priority.URGENT
                 else -> Priority.NORMAL
             }
         }
@@ -92,6 +95,29 @@ class CaregiverLog(private val logFile: File) {
         if (entries.isEmpty()) return "Henüz kayıtlı talep yok"
         val recent = entries.take(5)
         return "Son talepler: " + recent.joinToString(", ") { "${it.timeLabel} ${it.word}" }
+    }
+
+    @Synchronized
+    fun formatShiftReport(): String {
+        if (entries.isEmpty()) {
+            return "LipReading TR — Refakatçi Raporu\nHenüz kayıtlı hasta talebi yok."
+        }
+        val tr = Locale.forLanguageTag("tr-TR")
+        val counts = linkedMapOf<String, Int>()
+        for (e in entries) {
+            val key = e.word.substringBefore(" (").uppercase(tr)
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+        val summary = counts.entries
+            .sortedByDescending { it.value }
+            .joinToString(" · ") { "${it.key}: ${it.value}x" }
+        return buildString {
+            appendLine("LipReading TR — Refakatçi Vardiya Raporu")
+            appendLine("Toplam Talep: ${entries.size}")
+            appendLine("Özet: $summary")
+            appendLine()
+            append(formatForDisplay())
+        }
     }
 
     @Synchronized

@@ -13,10 +13,6 @@ class DataRecorder(private val context: Context) {
         private const val FILE_NAME_V1 = "lip_data.csv"
         private const val FILE_NAME_V2 = "lip_data_v2.csv"
 
-        /**
-         * V1 normalization (80 floats): mouth-centered & width-scaled 2D (x, y).
-         * 100% compatible with existing datasets and models.
-         */
         fun normalize(result: LipResult): FloatArray {
             val pts = result.points.map { (x, y) ->
                 x * result.imageWidth to y * result.imageHeight
@@ -37,9 +33,6 @@ class DataRecorder(private val context: Context) {
             return out
         }
 
-        /**
-         * V2 rich normalization (138 floats): 3D (x, y, z) mouth-normalized + 18 mouth Blendshapes.
-         */
         fun normalizeV2(result: LipResult): FloatArray {
             val src3d = if (result.points3d.size == result.points.size) {
                 result.points3d
@@ -69,10 +62,6 @@ class DataRecorder(private val context: Context) {
             return out
         }
 
-        /**
-         * FPS-independent wall-clock resampling: maps timestamped frames onto [targetFrames]
-         * uniformly spaced points in time so 15 FPS and 60 FPS cameras produce identical motion speed.
-         */
         fun resampleByTimestamps(
             timedFrames: List<Pair<Long, FloatArray>>,
             targetFrames: Int = FRAMES
@@ -137,10 +126,6 @@ class DataRecorder(private val context: Context) {
         isRecording = false
     }
 
-    /**
-     * Captures wall-clock timestamped frames for [CAPTURE_WINDOW_MS] (1.40s) and resamples to 30 frames.
-     * Saves BOTH V1 (80-dim) and V2 (138-dim 3D+Blendshapes) CSV files automatically!
-     */
     fun addFrame(result: LipResult): Boolean {
         if (!isRecording) return false
         val ts = result.timestampMs
